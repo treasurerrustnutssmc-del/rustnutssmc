@@ -285,7 +285,7 @@ export function charityRideHtml(r) {
 </article>`;
 }
 
-function signupFormHtml(id, jobs, full) {
+function signupFormHtml(id, jobs, full, guestHub = false) {
   const jobOptions = jobs.map((j) => `<option value="${esc(j)}">${esc(j)}</option>`).join('');
   return `<form class="enquiry charity-form" data-ride="${esc(id)}" data-jobs="${esc(JSON.stringify(jobs))}" novalidate>
     <input type="hidden" name="ride" value="${esc(id)}">
@@ -304,7 +304,7 @@ function signupFormHtml(id, jobs, full) {
       <label>Guests on bikes <span class="optional">(0 to ${MAX_GUESTS})</span><input type="number" name="guests" inputmode="numeric" min="0" max="${MAX_GUESTS}" value="0" ${full ? 'disabled' : ''}></label>
       <label>Guests’ names <span class="optional">(optional)</span><input type="text" name="guestNames" maxlength="200" ${full ? 'disabled' : ''}></label>
     </div>
-    ${jobs.length > 0 ? `<label>Helping with <span class="optional">(optional)</span><select name="job"><option value="">Not helping</option>${jobOptions}</select></label>` : ''}
+    ${jobs.length > 0 ? `<label>Helping with <span class="optional">(${guestHub ? (full ? 'required' : 'choose a job if you’re not riding') : 'optional'})</span><select name="job"><option value="">${guestHub && full ? 'Choose a helper job' : 'Not helping'}</option>${jobOptions}</select></label>` : ''}
     <label>Notes <span class="optional">(optional)</span><textarea name="notes" rows="2" maxlength="200" placeholder="Arriving late, bringing the trailer"></textarea></label>
     <!-- Not for people: left empty by everyone but robots -->
     <label class="enquiry-hp" aria-hidden="true">Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label>
@@ -322,6 +322,103 @@ export async function loadCharityRides(fetchFn = fetch) {
     return Array.isArray(body.rides) ? body.rides.filter(isRide) : [];
   } catch {
     return [];
+  }
+}
+
+// The guest hub uses the stricter shared projection. Do not substitute loadCharityRides:
+// that legacy endpoint has a different publication contract and must stay compatible.
+export const GUEST_EVENT_WORDS = {
+  unavailable: 'Could not check the charity events just now. Try again, or email rustnutssmc@outlook.com.',
+  none: 'There are no upcoming charity events published for guests at the moment. Check back soon or email the club.',
+};
+const GUEST_EVENT_FIELDS = ['rideId','title','startsAt','endsAt','allDay','location','cause','about','jobs','places','placesLeft','closesOn','bookingOpen','status','declarationAvailable'];
+const isDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
+const countOrNull = value => value === null || (Number.isInteger(value) && value >= 0);
+const textOrNull = value => value === null || typeof value === 'string';
+function isGuestEvent(e) {
+  return e && typeof e === 'object' && UUID.test(String(e.rideId)) && typeof e.title === 'string' && typeof e.cause === 'string'
+    && isDate(e.startsAt) && (e.endsAt === null || isDate(e.endsAt)) && typeof e.allDay === 'boolean'
+    && textOrNull(e.location) && textOrNull(e.about) && (e.closesOn === null || /^\d{4}-\d{2}-\d{2}$/.test(e.closesOn))
+    && Array.isArray(e.jobs) && e.jobs.every(job => typeof job === 'string' && job.trim())
+    && countOrNull(e.places) && countOrNull(e.placesLeft) && typeof e.bookingOpen === 'boolean'
+    && ['on','cancelled','postponed','finished'].includes(e.status) && typeof e.declarationAvailable === 'boolean';
+}
+const guestEventLink = e => e.event_url === RIDE_SIGN_IN + e.rideId ? e.event_url : null;
+
+/** A failed/malformed read is unavailable, never an empty programme or a private-data fallback. */
+export async function loadGuestCharityEvents(fetchFn = fetch) {
+  try {
+    const response = await fetchFn(`${SITE_API}/guest-charity-events`, { cache: 'no-store' });
+    if (!response.ok) throw new Error('Unavailable');
+    const body = await response.json();
+    if (!Array.isArray(body.events) || !body.events.every(isGuestEvent)) throw new Error('Invalid public event response');
+    return { ok: true, events: body.events.map(e => ({ ...Object.fromEntries(GUEST_EVENT_FIELDS.map(key => [key,e[key]])), event_url: guestEventLink(e) })) };
+  } catch {
+    return { ok: false, events: [], error: GUEST_EVENT_WORDS.unavailable };
+  }
+}
+
+/** Melbourne times, including the calendar's exclusive all-day end without adding a false day. */
+export function guestEventWhen(e) {
+  const start = auDate(e.startsAt);
+  const end = e.endsAt ? new Date(Date.parse(e.endsAt) - (e.allDay ? 1 : 0)).toISOString() : null;
+  const endDate = end ? auDate(end) : null;
+  if (e.allDay) return `${start}${endDate && endDate !== start ? ' – ' + endDate : ''} · All day`;
+  return `${start} · ${MELBOURNE_TIME.format(new Date(e.startsAt))}${end ? ' – ' + (endDate !== start ? endDate + ' · ' : '') + MELBOURNE_TIME.format(new Date(end)) : ''} (Melbourne time)`;
+}
+
+/** Public details come before any form; published events remain useful without a declaration. */
+export function guestCharityEventHtml(e) {
+  if (!isGuestEvent(e)) return '';
+  const open = e.status === 'on' && e.bookingOpen;
+  const full = e.placesLeft !== null && e.placesLeft <= 0;
+  const status = e.status === 'cancelled' ? 'Cancelled' : e.status === 'postponed' ? 'Postponed' : e.status === 'finished' ? 'Finished'
+    : !open ? 'Bookings closed' : full ? 'Bike places full' : 'Bookings open';
+  const link = guestEventLink(e);
+  const invitation = link ? `<p class="charity-note"><a class="ride-sign-in" href="${esc(link)}">Open this event in the club app</a> — no club account needed.</p>` : '';
+  const readiness = e.status !== 'on' ? '' : e.declarationAvailable
+    ? '<p class="charity-note">Already booked? Each rider and pillion completes a separate ride declaration in the club app. A booking does not complete it for them.</p>'
+    : '<p class="charity-note">The ride declaration is not open. You can still browse this event' + (open ? ' and book a place or helper job' : '') + '. Check back or ask the organiser at the ride desk.</p>';
+  const booking = !open ? `<p class="charity-note">${e.status === 'on' ? esc(SIGNUP_WORDS.closed) : 'New bookings are closed. Contact the club about the current plan.'}</p>`
+    : full && !e.jobs.length ? `<p class="charity-note">${esc(SIGNUP_WORDS.full)} Contact the club about availability.</p>`
+    : `<details class="charity-booking"><summary>${full ? 'Offer to help' : 'Book a bike or offer to help'}</summary>
+      <p class="charity-note">If a rider or organiser already counted you, do not book again. Use the app for your own declaration.</p>
+      ${signupFormHtml(e.rideId,e.jobs,full,true)}</details>`;
+  return `<article class="charity-ride" id="ride-${esc(e.rideId)}">
+    <div class="charity-head"><h2 class="display">${esc(e.title)}</h2>
+      <p class="charity-cause">Raising money for <strong>${esc(e.cause)}</strong></p>
+      <p class="charity-when">${esc(guestEventWhen(e))}</p>
+      <p>${esc(e.location || 'The meeting place has not been published yet. Check with the club before travelling.')}</p>
+      <div class="chips"><span class="chip${!open || full ? ' chip-warn' : ''}">${status}</span>
+      ${open && e.placesLeft !== null && !full ? `<span class="chip">${e.placesLeft} place${e.placesLeft === 1 ? '' : 's'} on bikes available</span>` : ''}</div>
+    </div>
+    ${e.about ? `<p class="charity-about">${esc(e.about)}</p>` : ''}
+    ${open && e.closesOn ? `<p class="charity-note">Book by ${esc(auDate(e.closesOn))} or ${e.allDay ? 'the end of the first event day' : 'the ride start'}, whichever is earlier.</p>` : ''}
+    ${invitation}${readiness}${booking}
+  </article>`;
+}
+
+/** Same form fields as the legacy website, now checked against the public event before sending. */
+export async function sendGuestCharitySignup(input, event, fetchFn = fetch) {
+  if (!isGuestEvent(event) || String(input.ride) !== event.rideId) return { ok: false, error: SIGNUP_WORDS.notOnWebsite };
+  if (event.status !== 'on' || !event.bookingOpen) return { ok: false, error: SIGNUP_WORDS.closed };
+  const problem = charitySignupProblem(input, event.jobs);
+  if (problem) return { ok: false, error: problem };
+  const riding = input.riding === true;
+  const places = Number(riding) + Number(input.pillion === true) + input.guests;
+  if (event.placesLeft !== null && places > event.placesLeft) return { ok: false, error: SIGNUP_WORDS.full };
+  try {
+    const response = await fetchFn(`${SITE_API}/guest-charity-signup`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ride: String(input.ride), name: String(input.name).trim(), email: String(input.email).trim().toLowerCase(),
+        phone: String(input.phone ?? '').trim(), riding, pillion: riding && input.pillion === true, guests: input.guests,
+        guestNames: String(input.guestNames ?? '').trim(), job: String(input.job ?? '').trim(), notes: String(input.notes ?? '').trim(), website: String(input.website ?? '') }),
+    });
+    const body = await response.json();
+    if (response.ok && body.ok === true) return { ok: true };
+    return { ok: false, error: typeof body.error === 'string' && body.error ? body.error : SIGNUP_WORDS.offline };
+  } catch {
+    return { ok: false, error: SIGNUP_WORDS.offline };
   }
 }
 
