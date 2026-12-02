@@ -170,6 +170,7 @@ export const SIGNUP_WORDS = {
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_GUESTS = 10;
+const RIDE_SIGN_IN = 'https://treasurerrustnutssmc-del.github.io/RUSTNUTS-APP/ride-68e58a114b/?charity=';
 
 /** Why this sign-up can't be sent, or null when it can; `jobs` is the ride's helper-job list. */
 export function charitySignupProblem(input, jobs) {
@@ -251,6 +252,11 @@ export function charityRideHtml(r) {
   if (!isRide(r)) return '';
   const jobs = Array.isArray(r.jobs) ? r.jobs.filter((j) => typeof j === 'string' && j.trim()) : [];
   const id = String(r.ride_id);
+  // Only accept the club app's invitation for this exact ride.
+  const signIn = RIDE_SIGN_IN + id;
+  const invitation = r.sign_in_url === signIn
+    ? `<p class="charity-note">Already booked? Each rider and pillion needs a separate sign-in. <a class="ride-sign-in" href="${esc(signIn)}">Open ride sign-in in the club app</a></p>`
+    : '';
   const start = new Date(r.starts_at);
   const when = Number.isNaN(start.getTime()) ? '' : `${auDate(r.starts_at)}${r.all_day ? '' : ` · ${MELBOURNE_TIME.format(start)}`}`;
   const left = typeof r.places_left === 'number' ? r.places_left : null;
@@ -274,6 +280,7 @@ export function charityRideHtml(r) {
     <div class="chips">${chips}</div>
   </div>
   ${r.about ? `<p class="charity-about">${esc(r.about)}</p>` : ''}
+  ${invitation}
   ${body}
 </article>`;
 }
