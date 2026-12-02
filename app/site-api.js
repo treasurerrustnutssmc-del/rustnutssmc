@@ -127,6 +127,12 @@ export function rideToEvent(ride) {
     end: ride.ends_at ? when(ride.ends_at) : start,
     description: lines.join('\n'),
     cancelled: Boolean(ride.cancelled_at),
+    ...(Array.isArray(ride.labels) ? {
+      labels: [...new Set(ride.labels.map(value => RIDE_LABELS[value]).filter(value => typeof value === 'string'))],
+      primaryLabel: label,
+      hostChapter: ['north', 'west'].includes(ride.host_category) ? RIDE_LABELS[ride.host_category] : null,
+      guestsWelcome: ride.guests_welcome === true,
+    } : {}),
   };
 }
 

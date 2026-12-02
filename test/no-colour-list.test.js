@@ -12,7 +12,9 @@ test('the home page has no hand-kept event colour list', () => {
   assert.doesNotMatch(html, /function eventKey/);
 });
 
-test('the Label tag reader is still there', () => {
-  assert.match(html, /function labelFromDescription/);
-  assert.match(html, /LABEL_ALIASES/);
+test('the home page uses the shared multi-label calendar helper', () => {
+  assert.match(html, /from '\.\/app\/ride-calendar\.js'/);
+  const helper = readFileSync(new URL('../app/ride-calendar.js', import.meta.url), 'utf8');
+  assert.match(helper, /function labelsFromDescription/);
+  assert.match(helper, /LABEL_ALIASES/);
 });
