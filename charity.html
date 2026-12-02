@@ -62,6 +62,7 @@
   .charity-cause strong{color:var(--bone);font-family:var(--stencil);letter-spacing:0.03em;font-weight:400;font-size:1.15rem}
   .charity-about{color:var(--bone-dim);white-space:pre-line}
   .charity-note{color:var(--bone-dim);padding:12px 14px;background:rgba(255,255,255,0.04);border-radius:4px}
+  .ride-sign-in{color:var(--bone);text-decoration:underline;text-underline-offset:0.16em}
   .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
   .chip{
     font-family:var(--stencil);font-size:0.8rem;letter-spacing:0.06em;text-transform:uppercase;
@@ -195,6 +196,7 @@
     const send = form.querySelector('button[type=submit]');
     const riding = form.querySelector('input[name=riding]');
     const pillion = form.querySelector('input[name=pillion]');
+    const signIn = form.closest('.charity-ride').querySelector('.ride-sign-in');
     const syncPillion = () => { if (riding && pillion && !riding.disabled) { pillion.disabled = !riding.checked; if (!riding.checked) pillion.checked = false; } };
     riding?.addEventListener('change', syncPillion);
     syncPillion();
@@ -208,6 +210,9 @@
       if (result.ok) {
         form.reset(); syncPillion();
         msg.className = 'enquiry-msg good'; msg.textContent = SIGNUP_WORDS.thanks;
+        if (signIn && (input.riding || input.guests > 0)) {
+          msg.append(' Each rider and pillion still needs a separate sign-in. ', signIn.cloneNode(true));
+        }
       } else {
         msg.className = 'enquiry-msg bad'; msg.textContent = result.error;
       }

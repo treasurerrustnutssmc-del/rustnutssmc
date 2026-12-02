@@ -170,6 +170,18 @@ test('a ride card escapes text, shows the day in DD/MM/YYYY, and a closed or ful
   assert.ok(charityRideHtml({ ...ride, starts_at: 'not a date' }).includes('<form'), 'a bad date never blanks the page');
 });
 
+test('a guest sign-in link stays available to booked riders and is always for this ride in the club app', () => {
+  const app = 'https://treasurerrustnutssmc-del.github.io/RUSTNUTS-APP/ride-68e58a114b/?charity=';
+  const url = app + ride.ride_id;
+  for (const availability of [{}, { open: false }, { places_left: 0, jobs: [] }]) {
+    const html = charityRideHtml({ ...ride, ...availability, sign_in_url: url });
+    assert.ok(html.includes(`href="${url}"`));
+  }
+  for (const sign_in_url of [undefined, 'https://unrelated.example/', app + 'another-ride', url + '&email=someone']) {
+    assert.doesNotMatch(charityRideHtml({ ...ride, sign_in_url }), /href=/);
+  }
+});
+
 test('loading charity rides never throws and keeps only well-formed rides', async () => {
   assert.deepEqual(await loadCharityRides(async () => { throw new Error('offline'); }), []);
   assert.deepEqual(await loadCharityRides(async () => ({ ok: false })), []);
