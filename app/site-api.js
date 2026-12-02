@@ -405,14 +405,21 @@ export function guestCharityEventHtml(e) {
 }
 
 /** Same form fields as the legacy website, now checked against the public event before sending. */
-export async function sendGuestCharitySignup(input, event, fetchFn = fetch) {
-  if (!isGuestEvent(event) || String(input.ride) !== event.rideId) return { ok: false, error: SIGNUP_WORDS.notOnWebsite };
-  if (event.status !== 'on' || !event.bookingOpen) return { ok: false, error: SIGNUP_WORDS.closed };
+export function guestBookingProblem(input, event) {
+  if (!isGuestEvent(event) || String(input.ride) !== event.rideId) return SIGNUP_WORDS.notOnWebsite;
+  if (event.status !== 'on' || !event.bookingOpen) return SIGNUP_WORDS.closed;
   const problem = charitySignupProblem(input, event.jobs);
-  if (problem) return { ok: false, error: problem };
+  if (problem) return problem;
   const riding = input.riding === true;
   const places = Number(riding) + Number(input.pillion === true) + input.guests;
-  if (event.placesLeft !== null && places > event.placesLeft) return { ok: false, error: SIGNUP_WORDS.full };
+  if (event.placesLeft !== null && places > event.placesLeft) return SIGNUP_WORDS.full;
+  return null;
+}
+
+export async function sendGuestCharitySignup(input, event, fetchFn = fetch) {
+  const problem = guestBookingProblem(input, event);
+  if (problem) return { ok: false, error: problem };
+  const riding = input.riding === true;
   try {
     const response = await fetchFn(`${SITE_API}/guest-charity-signup`, {
       method: 'POST', headers: { 'content-type': 'application/json' },

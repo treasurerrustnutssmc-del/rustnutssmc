@@ -64,6 +64,7 @@
   .charity-when{color:var(--bone);margin:12px 0 6px;font-variant-numeric:tabular-nums}
   .charity-ride{overflow-wrap:anywhere;scroll-margin-top:110px}
   .charity-list{display:grid;gap:28px}
+  .guest-pass{overflow-wrap:anywhere}.guest-pass article{border-top:1px solid var(--steel);padding-top:20px;margin-top:20px}.guest-pass .btn{margin:8px 0;min-height:48px}.guest-pass img{width:min(100%,260px);height:auto;vertical-align:top;margin:8px 8px 8px 0}.guest-pass .enquiry{margin:12px 0}.guest-pass h3{margin:14px 0 5px}
   .charity-booking summary{font-family:var(--stencil);font-size:1.1rem;color:var(--bone);padding:14px 0;min-height:48px;cursor:pointer}
   .charity-booking[open] summary{margin-bottom:10px}
   .charity-booking .enquiry{margin-top:20px}
@@ -154,6 +155,7 @@
 <section class="block">
   <div class="wrap">
     <p class="charity-status" id="charity-status" role="status" aria-live="polite">Checking charity events…</p>
+    <div class="charity-list" id="guest-passes"></div>
     <div class="charity-list" id="charity-rides" aria-busy="true"></div>
     <button type="button" class="btn btn-primary charity-refresh" id="charity-refresh" hidden>Try again</button>
   </div>
@@ -188,8 +190,24 @@
 </script>
 
 <script type="module">
-  import { guestCharityEventHtml, loadGuestCharityEvents, sendGuestCharitySignup, signupFromForm, SIGNUP_WORDS, GUEST_EVENT_WORDS } from './app/site-api.js';
+  import { guestCharityEventHtml, loadGuestCharityEvents, guestBookingProblem, signupFromForm, SIGNUP_WORDS, GUEST_EVENT_WORDS } from './app/site-api.js';
 
+  import { createPass } from './app/guest-pass.js';
+  import { mountPass } from './app/guest-pass-view.js';
+  const passes = document.getElementById('guest-passes');
+  const bookings = new Map();
+  const panels = new Map();
+  let departed = false;
+  window.addEventListener('pagehide', () => {
+    departed = true;
+    generation++;
+    panels.forEach(panel => panel.close());
+    bookings.forEach(entry => entry.pass.close());
+    panels.clear(); bookings.clear(); passes.replaceChildren(); list.replaceChildren();
+  });
+  window.addEventListener('pageshow', e => {
+    if (e.persisted) { departed=false; pendingBookings=0; refresh.disabled=false; void load(); }
+  });
   const list = document.getElementById('charity-rides');
   const status = document.getElementById('charity-status');
   const refresh = document.getElementById('charity-refresh');
@@ -199,12 +217,17 @@
   // One public source shared with the app. Errors never fall back to the broader legacy list.
   async function load() {
     const request = ++generation;
+    panels.forEach(panel => panel.beginPublicRefresh());
     list.replaceChildren();
     list.setAttribute('aria-busy', 'true');
     status.hidden = false; status.textContent = 'Checking charity events…';
     refresh.hidden = true;
     const result = await loadGuestCharityEvents();
     if (request !== generation) return;
+    for (const [rideId, panel] of panels) {
+      const current = result.ok ? result.events.find(event => event.rideId === rideId)?.status ?? 'unavailable' : 'failed';
+      void panel.finishPublicRefresh(current);
+    }
     list.setAttribute('aria-busy', 'false');
     refresh.hidden = false; refresh.textContent = result.ok ? 'Refresh events' : 'Try again';
     if (!result.ok) { status.textContent = result.error; return; }
@@ -226,31 +249,48 @@
     const riding = form.querySelector('input[name=riding]');
     const pillion = form.querySelector('input[name=pillion]');
     const signIn = form.closest('.charity-ride').querySelector('.ride-sign-in');
+    if (bookings.get(event.rideId)?.confirmed) {
+      form.replaceChildren(document.createTextNode('Your booking was recorded. See your event pass above.'));
+      return;
+    }
     let sending = false;
+    let entry;
+    let controls;
     const syncPillion = () => { if (riding && pillion && !riding.disabled) { pillion.disabled = !riding.checked; if (!riding.checked) pillion.checked = false; } };
     riding?.addEventListener('change', syncPillion);
     syncPillion();
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (sending) return;
+      if (!entry) {
+        const input = signupFromForm(new FormData(form));
+        const problem = guestBookingProblem(input,event);
+        if (problem || input.website) { msg.textContent = problem || 'Check your booking details.'; return; }
+        try {
+          entry={pass:createPass(event.rideId,input),riding:input.riding || input.guests>0,confirmed:false};
+        } catch { msg.textContent='Couldn’t start a secure booking. Contact the organisers.'; return; }
+        bookings.set(event.rideId,entry);
+        controls=Array.from(form.elements).map(control=>[control,control.disabled]);
+        controls.forEach(([control])=>{ control.disabled=true; });
+      }
       sending = true;
       pendingBookings++;
-      refresh.disabled = true;
-      const input = signupFromForm(new FormData(form));
-      msg.className = 'enquiry-msg'; msg.textContent = '';
-      const controls = Array.from(form.elements).map(control => [control, control.disabled]);
-      controls.forEach(([control]) => { control.disabled = true; });
-      send.disabled = true; send.textContent = 'Sending…';
-      form.setAttribute('aria-busy', 'true');
-      const result = await sendGuestCharitySignup(input, event);
+      refresh.disabled=true; send.disabled=true; send.textContent='Sending…';
+      form.setAttribute('aria-busy','true');
+      let result;
+      try { result={ok:true,receipt:await entry.pass.book()}; }
+      catch(error){ result={ok:false,error:error.message,refused:error.refused}; }
+      if (departed || bookings.get(event.rideId)!==entry) return;
       pendingBookings--;
-      refresh.disabled = pendingBookings > 0;
+      entry.confirmed=result.ok;
+      if(result.refused){bookings.delete(event.rideId);entry.pass.close();}
+      refresh.disabled=pendingBookings>0 || Array.from(bookings.values()).some(b=>!b.confirmed);
       form.setAttribute('aria-busy', 'false');
       if (result.ok) {
         form.reset();
         msg.className = 'enquiry-msg good';
         msg.textContent = SIGNUP_WORDS.thanks + ' This records your booking only; it does not record a payment, a declaration or arrival.';
-        if (input.riding || input.guests > 0) {
+        if (entry.riding) {
           msg.append(' Each rider and pillion still needs a separate ride declaration. ');
           if (signIn) msg.append(signIn.cloneNode(true));
         } else {
@@ -258,11 +298,17 @@
         }
         // Remove identifying inputs and prevent an accidental second booking from this form.
         form.replaceChildren(msg);
-        msg.tabIndex = -1; msg.focus();
+        const bookingNote = msg.cloneNode(true);
+        bookingNote.removeAttribute('role'); bookingNote.removeAttribute('aria-live');
+        msg.textContent='Your booking was recorded. See your event pass above.';
+        panels.set(event.rideId,mountPass(passes,event.title,entry.pass,result.receipt,bookingNote));
       } else {
-        controls.forEach(([control, disabled]) => { control.disabled = disabled; });
-        send.textContent = 'Sign Up';
-        syncPillion();
+        if(result.refused){
+          entry=null;
+          controls.forEach(([control, disabled]) => { control.disabled = disabled; });
+          syncPillion();
+        }
+        send.disabled=false; send.textContent=result.refused?'Sign Up':'Retry same booking';
         msg.className = 'enquiry-msg bad'; msg.textContent = result.error;
         sending = false;
       }
