@@ -14,21 +14,21 @@ function boot(saved,uncertain=false) {
  const elements=Object.fromEntries(['guest-passes','charity-rides','charity-status','charity-refresh'].map(id=>[id,node()]));
  elements['charity-rides'].querySelectorAll=()=>[form];
  vm.runInNewContext(source,{
-   document:{getElementById:id=>elements[id],createElement:node,createTextNode:text=>({textContent:text})},
+   document:{addEventListener(){},getElementById:id=>elements[id],createElement:node,createTextNode:text=>({textContent:text})},
    window:{addEventListener:(name,fn)=>{events[name]=fn;}},location:{hash:''},
    createRecoveryStore:()=>({list:()=>saved,forget:()=>true,changed:()=>true}),
    restorePass:r=>restorePass(r,async url=>{reads.push(url);throw Error('offline');}),
    createPass:()=>{if(!uncertain)throw Error('must not create a new pass');return {book:async()=>{throw Error('Booking not confirmed.');},close(){}};},
-   FormData:class {},signupFromForm:()=>({name:'PRIVATE',riding:true}),guestBookingProblem:()=>null,
-   mountPass:(container,title,pass,receipt)=>{const panel={receipt,setTitle(){},beginPublicRefresh(){},async finishPublicRefresh(){try{await pass.state();}catch{}},dispose(){this.disposed=true;pass.close();}};mounted.push(panel);return panel;},
+   SIGNUP_WORDS:{full:"Ride full"},FormData:class {},signupFromForm:()=>({name:'PRIVATE',riding:true}),guestBookingProblem:()=>null,
+   mountPass:(container,title,pass,receipt)=>{const panel={receipt,setTitle(){},beginPublicRefresh(){},async finishPublicRefresh(){try{await pass.stateV2();}catch{}},dispose(){this.disposed=true;pass.close();}};mounted.push(panel);return panel;},
    loadGuestCharityEvents:async()=>({ok:true,events:[{rideId:ride,status:'on'}]}),guestCharityEventHtml:()=>'',GUEST_EVENT_WORDS:{},
  });
  return {events,reads,form,formListeners,mounted,elements};
 }
 test('reload checks saved access without booking; offline recovery reserves its booking form',async()=>{
  const f=boot({records:[record],expired:[],unavailable:false});await tick();
- assert.equal(f.reads.length,1);assert.ok(f.reads[0].endsWith('/state'));
- assert.match(f.form.children[0].textContent,/booking was recorded/);
+ assert.equal(f.reads.length,1);assert.ok(f.reads[0].endsWith('/state-v2'));
+ assert.match(f.form.children[0].textContent,/pass above/i);
  assert.equal(f.formListeners.submit,undefined);
  assert.deepEqual(Object.keys(f.mounted[0].receipt).sort(),['expiresAt','reference','rideId']);
  assert.equal(f.mounted[0].receipt.token,undefined);

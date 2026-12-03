@@ -84,7 +84,8 @@ test('failed remembered access stops claiming to check, and retry restores the s
  assert.match(f.text(),/Remembered on this browser until/);
  assert.doesNotMatch(f.text(),/Current access could not be checked/);
  f.controller.beginPublicRefresh();await f.controller.finishPublicRefresh('failed');
- assert.match(f.text(),/Remembered on this browser\. Current access could not be checked/);
+ assert.match(f.text(),/Remembered on this browser until/);
+ assert.match(f.text(),/Public event details are unavailable/);assert.doesNotMatch(f.text(),/The oval/);
 });
 test('public refresh removes old contacts immediately, and cancellation, missing events and errors suppress stale cards',async t=>{
  const f=fixture();t.after(()=>typeof f.controller==='function'?f.controller():f.controller.close());await tick();
@@ -368,4 +369,27 @@ test('viewport scrolling away from the layout clamp suppresses a pending reading
  document.scrollingElement.scrollHeight=1084;window.scrollY=240;f.dispatch('scroll');
  window.scrollY=120;f.dispatch('scroll');resolve(f.state);await tick();
  assert.equal(window.scrollY,120);assert.deepEqual(scrolls,[]);assert.deepEqual([...f.windowListeners.keys()].sort(),['blur','focus']);
+});
+
+test('waiting projection stays distinct from booked content on refresh, failure and exact expiry',async t=>{
+ let now=Date.now(),resolve;const realNow=Date.now;Date.now=()=>now;
+ const end=now+40000;
+ const state={kind:'waitingPass',eventStatus:'on',wait:{state:'waiting',mode:'new',places:2,job:null}};
+ let read=async()=>state;
+ const f=fixture({version:2,store:{forget:()=>true},remembered:true},undefined,{expiresAt:new Date(end).toISOString(),pass:{stateV2:()=>read()}});
+ t.after(()=>{Date.now=realNow;f.controller.dispose();});await tick();
+ assert.match(f.text(),/On the waiting list · no bike places booked/);
+ const refresh=()=>f.button('Refresh pass').onclick();
+ read=async()=>{throw Error('offline');};await refresh();
+ assert.doesNotMatch(f.text(),/booking was recorded|ride buddy|The oval/i);
+ read=()=>new Promise(r=>resolve=r);const late=refresh();now=end;await refresh();resolve(state);await late;
+ assert.match(f.text(),/expired/);assert.doesNotMatch(f.text(),/On the waiting list|The oval/);
+});
+
+test('focus enters the withdrawal confirmation and Keep waiting restores the original action',async t=>{
+ const state={kind:'waitingPass',eventStatus:'on',wait:{mode:'new',state:'waiting',places:2,job:null}};
+ const f=fixture(undefined,undefined,{pass:{stateV2:async()=>state}});t.after(()=>f.controller.dispose());await tick();
+ const withdraw=f.button('Withdraw bike request');withdraw.focus();withdraw.onclick();
+ assert.equal(document.activeElement,f.button('Confirm withdrawal'));
+ f.button('Keep waiting').onclick();assert.equal(document.activeElement,withdraw);assert.equal(f.button('Withdraw bike request'),withdraw);
 });

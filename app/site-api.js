@@ -349,7 +349,7 @@ function isGuestEvent(e) {
     && countOrNull(e.places) && countOrNull(e.placesLeft) && typeof e.bookingOpen === 'boolean'
     && ['on','cancelled','postponed','finished'].includes(e.status) && typeof e.declarationAvailable === 'boolean';
 }
-const guestEventLink = e => e.event_url === RIDE_SIGN_IN + e.rideId ? e.event_url : null;
+export const guestEventLink = e => e.event_url === RIDE_SIGN_IN + e.rideId ? e.event_url : null;
 
 /** A failed/malformed read is unavailable, never an empty programme or a private-data fallback. */
 export async function loadGuestCharityEvents(fetchFn = fetch) {
@@ -386,10 +386,9 @@ export function guestCharityEventHtml(e) {
     ? '<p class="charity-note">Already booked? Each rider and pillion completes a separate ride declaration in the club app. A booking does not complete it for them.</p>'
     : '<p class="charity-note">The ride declaration is not open. You can still browse this event' + (open ? ' and book a place or helper job' : '') + '. Check back or ask the organiser at the ride desk.</p>';
   const booking = !open ? `<p class="charity-note">${e.status === 'on' ? esc(SIGNUP_WORDS.closed) : 'New bookings are closed. Contact the club about the current plan.'}</p>`
-    : full && !e.jobs.length ? `<p class="charity-note">${esc(SIGNUP_WORDS.full)} Contact the club about availability.</p>`
-    : `<details class="charity-booking"><summary>${full ? 'Offer to help' : 'Book a bike or offer to help'}</summary>
+    : `<details class="charity-booking"><summary>${full ? (e.jobs.length ? 'Wait for bike places or offer to help' : 'Wait for bike places') : 'Book a bike or offer to help'}</summary>
       <p class="charity-note">If a rider or organiser already counted you, do not book again. Use the app for your own declaration.</p>
-      ${signupFormHtml(e.rideId,e.jobs,full,true)}</details>`;
+      ${signupFormHtml(e.rideId,e.jobs,false,true)}</details>`;
   return `<article class="charity-ride" id="ride-${esc(e.rideId)}">
     <div class="charity-head"><h2 class="display">${esc(e.title)}</h2>
       <p class="charity-cause">Raising money for <strong>${esc(e.cause)}</strong></p>
@@ -400,7 +399,7 @@ export function guestCharityEventHtml(e) {
     </div>
     ${e.about ? `<p class="charity-about">${esc(e.about)}</p>` : ''}
     ${open && e.closesOn ? `<p class="charity-note">Book by ${esc(auDate(e.closesOn))} or ${e.allDay ? 'the end of the first event day' : 'the ride start'}, whichever is earlier.</p>` : ''}
-    ${invitation}${readiness}${booking}
+    ${invitation}${readiness}${full && open && e.jobs.length ? '<p>Helpers are still welcome.</p>' : ''}${booking}
   </article>`;
 }
 

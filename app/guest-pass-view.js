@@ -1,3 +1,4 @@
+import { guestEventWhen, guestEventLink } from './site-api.js';
 import { buddyCard } from './guest-ride-buddy.js';
 
 // Guest data only enters text nodes; photos use temporary object URLs owned by the open card.
@@ -10,19 +11,46 @@ function button(label, action) {
   const el=node('button',label); el.type='button'; el.className='btn btn-primary'; el.onclick=action; return el;
 }
 const departure = new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Melbourne',dateStyle:'medium',timeStyle:'short'});
+let reviewNumber=0;
+
+export function showWaitConsent(area,context,party,{current,submit,back}) {
+  const places=Number(party.riding)+Number(party.pillion)+party.guests;
+  const job=context.helperJob || party.job;
+  const summary=node('p',places+(places===1?' bike place':' bike places')+(job?' · Helper job: '+job: ' · No helper job'));
+  const event=context.occurrence;
+  const when=node('p',guestEventWhen(event)),where=node('p',[event.location,event.cause].filter(Boolean).join(' · '));
+  const id='wait-review-'+(++reviewNumber);
+  summary.id=id+'-party';when.id=id+'-when';where.id=id+'-event';
+  const consent=node('input');consent.type='checkbox';consent.checked=false;
+  consent.setAttribute('aria-describedby',[summary.id,when.id,where.id].join(' '));
+  const label=node('label');label.className='wait-consent';
+  label.append(consent,node('span','I agree that a charity organiser may book this whole party with these details later.'));
+  const confirm=button('Join waiting list',()=>{if(current() && consent.checked===true && !confirm.disabled){confirm.disabled=true;return submit();}});
+  confirm.disabled=true;consent.onchange=()=>{if(current())confirm.disabled=!consent.checked;};
+  const heading=node('h3','Review your waiting-list request');heading.tabIndex=-1;
+  area.replaceChildren(heading,summary,when,where,
+    node('p','Waiting reserves no places. Check this pass for an update. We won’t send an automatic email or text.'),
+    label,confirm,button('Back',()=>{if(current())back();}));
+  heading.focus();
+}
 
 export function mountPass(container, title, pass, receipt, bookingNote, recovery) {
   const panel=node('section');panel.className='charity-ride guest-pass';
   const heading=node('h2','Your event pass');heading.tabIndex=-1;
   const eventHeading=node('h3',title);
   const content=node('div');const status=node('p');status.setAttribute('role','status');
-  const refreshButton=button('Refresh meet-ups',()=>load());
+  const modern=typeof pass.stateV2==='function';
+  const refreshButton=button(modern?'Refresh pass':'Refresh meet-ups',()=>load());
   let remembered=Boolean(recovery?.remembered);
+  let saveAttempted=remembered;
+  let acknowledgement=recovery?.version===2 && !remembered?'Waiting-list request received.':'';
   const rememberedMessage=()=> 'Remembered on this browser until '+departure.format(new Date(receipt.expiresAt))+' Melbourne time. Forget pass removes the saved key.';
   const uncheckedMessage='Remembered on this browser. Current access could not be checked.';
   const rememberControls=node('div'),rememberStatus=node('p');rememberStatus.setAttribute('role','status');
-  const pageHint=node('p','Keep this page open. Reloading or leaving closes your pass unless you choose Remember on this browser. Your booking stays with the organisers.');
+  const pageHint=node('p','Keep this page open. Reloading or leaving closes your pass unless you choose Remember on this browser. Closing this page only closes your access.');
   const rememberButton=button('Remember on this browser',()=>{
+    if(!visible() || !accessLive())return;
+    saveAttempted=true;
     let saved=false;try{saved=pass.remember(recovery.store);}catch{}
     if(saved){remembered=true;rememberButton.disabled=true;rememberStatus.textContent=rememberedMessage();}
     else rememberStatus.textContent='Couldn’t remember this pass. Keep this page open or try Remember again.';
@@ -33,18 +61,23 @@ export function mountPass(container, title, pass, receipt, bookingNote, recovery
   }
   const forgetControls=node('div');
   const forgetButton=button('Forget pass',()=>{
-    forgetControls.replaceChildren(node('p','Forgetting closes this pass and removes its saved key from this browser. You cannot reopen it using a booking reference. Your booking stays with the organisers.'),
-      button('Confirm forget',()=>close()),button('Keep pass',()=>forgetControls.replaceChildren(forgetButton)));
+    if(!visible())return;
+    const ticket=generation;
+    forgetControls.replaceChildren(node('p','Forgetting closes this pass and removes its saved key from this browser. You cannot reopen it using a booking reference. Your request or booking stays with the organisers.'),
+      button('Confirm forget',()=>{if(visible() && ticket===generation)close();}),button('Keep pass',()=>{if(visible())forgetControls.replaceChildren(forgetButton);}));
   });
   forgetControls.append(forgetButton);
-  let publicStatus='on', mutationInFlight=null;
-  panel.append(heading,eventHeading,pageHint,bookingNote,status,content,rememberControls,refreshButton,forgetControls);
+  let publicEvent=recovery?.event,publicStatus=publicEvent?.status??(modern?'loading':'on'), mutationInFlight=null;
+  const priorNote=node('div');
+  panel.append(heading,eventHeading,pageHint,priorNote,status,content,rememberControls,refreshButton,forgetControls);
   container.append(panel);heading.focus();
   let generation=0, photoGeneration=0, urls=[], images=[], photoTimer, expiryTimer, refreshTimer, cutoffTimer, photoArea=null, closed=false, blurred=false;
   const fields=new Map(),focusTargets=new Map();
   let renderedKey=null,pendingDraft=null,navigationCleanup=null;
   const visible=()=>!closed && !document.hidden && !blurred;
-  const current=ticket=>ticket===generation && visible() && publicStatus!=='loading' && publicStatus!=='failed' && Date.parse(receipt.expiresAt)>Date.now();
+  const endTime=()=>Math.min(Date.parse(receipt.expiresAt),Date.parse(pass.expiresAt || receipt.expiresAt));
+  const accessLive=()=>endTime()>Date.now();
+  const current=ticket=>ticket===generation && visible() && accessLive();
   function clearPhotos() {
     photoGeneration++;
     clearTimeout(photoTimer);
@@ -115,16 +148,16 @@ export function mountPass(container, title, pass, receipt, bookingNote, recovery
   }
   function clear(keepDraft=false) {
     stopNavigationWatch();
-    generation++;clearPhotos();clearTimeout(refreshTimer);clearTimeout(cutoffTimer);content.replaceChildren();
+    generation++;forgetControls.replaceChildren(forgetButton);priorNote.replaceChildren();clearPhotos();clearTimeout(refreshTimer);clearTimeout(cutoffTimer);content.replaceChildren();
     fields.clear();focusTargets.clear();renderedKey=null;if(!keepDraft)pendingDraft=null;
   }
-  function close({forget=true,message='This pass has closed. Your booking stays with the organisers. Contact them if you need help.'}={}) {
+  function close({forget=true,message=recovery?.version===2?'This pass has closed. Contact the club for help with your request.':'This pass has closed. Your booking stays with the organisers. Contact them if you need help.'}={}) {
     if(closed)return;
     closed=true;clear();clearTimeout(expiryTimer);pass.close();refreshButton.remove();forgetControls.remove();rememberControls.remove();pageHint.remove();
     status.textContent=message;
-    if(forget && recovery && !recovery.store.forget(receipt.rideId)){
+    if(forget && recovery && !recovery.store.forget(receipt.rideId,recovery.version??1,receipt.reference)){
       status.textContent=message+' This browser couldn’t remove its saved key. Clear this site’s browser data before sharing this browser.';
-      const retry=button('Retry forgetting',()=>{if(recovery.store.forget(receipt.rideId)){status.textContent=message;retry.remove();}});panel.append(retry);
+      const retry=button('Retry forgetting',()=>{if(recovery.store.forget(receipt.rideId,recovery.version??1,receipt.reference)){status.textContent=message;retry.remove();}});panel.append(retry);
     }
     document.removeEventListener('visibilitychange',visibility);
     globalThis.window?.removeEventListener('blur',blur);
@@ -133,11 +166,12 @@ export function mountPass(container, title, pass, receipt, bookingNote, recovery
   function suspend() {
     if(closed)return;
     clear();pass.invalidate?.();refreshButton.disabled=true;
+    if(remembered)rememberStatus.textContent='Remembered on this browser.';
     status.textContent='Your pass is hidden. Return to this page to check its current details.';
   }
   function visibility() {
     if (document.hidden) suspend();
-    else if (Date.parse(receipt.expiresAt)<=Date.now()) expire();
+    else if (!accessLive()) expire();
     else if (!blurred) void load();
   }
   function blur(){blurred=true;suspend();}
@@ -147,7 +181,8 @@ export function mountPass(container, title, pass, receipt, bookingNote, recovery
   globalThis.window?.addEventListener('focus',focus);
   function expire(){close({message:'This pass has expired or is no longer available. This does not cancel a booking. Contact the organisers if you need help.'});}
   function scheduleExpiry() {
-    const left=Date.parse(receipt.expiresAt)-Date.now();
+    clearTimeout(expiryTimer);
+    const left=endTime()-Date.now();
     if(left<=0){expire();return;}
     expiryTimer=setTimeout(scheduleExpiry,Math.min(left,2147483647));
   }
@@ -228,30 +263,151 @@ export function mountPass(container, title, pass, receipt, bookingNote, recovery
       cutoffTimer=setTimeout(()=>{clear();void load();},Math.max(0,Math.min(left,2147483647)));
     }
   }
+  function helperControls(state,ticket) {
+    if(!state.helperJob || !publicEvent?.bookingOpen || publicStatus!=='on')return;
+    const area=node('div');area.className='enquiry';content.append(area);
+    let editor=0;
+    function edit(){
+      if(!current(ticket))return;
+      const version=++editor,active=()=>version===editor && current(ticket);
+      clearTimeout(refreshTimer);
+      pass.discardPreparation?.();
+      const pillion=node('input');pillion.type='checkbox';pillion.checked=false;
+      const label=node('label');label.className='wait-consent';label.append(pillion,node('span','Bringing a pillion'));
+      const guests=node('input');guests.type='number';guests.min='0';guests.max='10';guests.step='1';guests.value='0';
+      const guestsLabel=node('label','Additional guests on bikes (0 to 10)');guestsLabel.append(guests);
+      const feedback=node('p');feedback.setAttribute('role','status');
+      const review=button('Review bike places',async()=>{
+        if(!active() || review.disabled)return;
+        if(!/^\d+$/.test(guests.value) || Number(guests.value)>10){feedback.textContent='Enter 0 to 10 additional guests.';return;}
+        const party={riding:true,pillion:pillion.checked,guests:Number(guests.value)};
+        if(publicEvent.placesLeft===null || 1+Number(party.pillion)+party.guests<=publicEvent.placesLeft){
+          feedback.textContent='Places currently fit · your helper job is still booked';return;
+        }
+        review.disabled=true;pillion.disabled=true;guests.disabled=true;feedback.textContent='Checking your helper booking…';
+        try{
+          const ctx=await pass.beginWait('helper');if(!active())return;
+          if(!ctx){feedback.textContent='Couldn’t verify this helper booking. Refresh your pass or contact the club.';return;}
+          showWaitConsent(area,ctx,party,{current:active,back:edit,submit:()=>load(()=>pass.submitWait(party,true),{updating:'Sending your bike request…'})});
+        }catch(error){if(active()){if(error.passUnavailable)expire();else feedback.textContent='Couldn’t check your helper job. Refresh your pass and try again.';}}
+        finally{review.disabled=false;pillion.disabled=false;guests.disabled=false;}
+      });
+      area.replaceChildren(node('h3','Add bike places to your helper booking'),node('p','Your job: '+state.helperJob+'. Count yourself as one rider.'),label,guestsLabel,review,
+        button('Back to your pass',()=>{if(active())return load();}),feedback);
+      review.focus();
+    }
+    area.append(button('Ask for bike places',edit));
+  }
+  function waitControls(view,ticket) {
+    const w=view.wait,waitingOnly=view.kind==='waitingPass',active=()=>current(ticket);
+    if(w?.state==='waiting'){
+      const commitment=waitingOnly?'On the waiting list · no bike places booked':'Helper job booked · waiting for bike places';
+      status.textContent=[commitment,status.textContent.replace('Booking confirmed.','').trim()].filter(Boolean).join('. ');
+      content.append(node('p',w.places+(w.places===1?' bike place requested':' bike places requested')+(w.job?' · '+w.job:'')),
+        node('p','Check this pass for an update. We won’t send an automatic email or text.'));
+      const area=node('div');content.append(area);
+      const withdraw=button('Withdraw bike request',()=>{
+        if(!active())return;
+        let open=true;
+        const confirm=button('Confirm withdrawal',()=>{
+          if(!active() || !open)return;
+          open=false;return load(()=>pass.withdrawWait(),{updating:'Withdrawing your bike request…'});
+        });
+        const keep=button('Keep waiting',()=>{
+          if(!active() || !open)return;
+          open=false;area.replaceChildren(withdraw);withdraw.focus();
+        });
+        area.replaceChildren(node('p',waitingOnly?'Take your party off the waiting list?':'Withdraw the bike request? Your helper job stays booked.'),confirm,keep);
+        confirm.focus();
+      });area.append(withdraw);
+    }else if(w?.state==='withdrawn' || w?.state==='closed'){
+      status.textContent+=(status.textContent?' ':'')+(w.state==='closed'?'Bike request closed.':'Bike request withdrawn.')+(waitingOnly?' No bike places booked.':'');
+      if(waitingOnly && recovery?.restart && publicStatus==='on' && publicEvent?.bookingOpen)content.append(button('Start a new booking',async()=>{
+        if(!active())return;
+        clear();const check=generation;
+        try{
+          const latest=await pass.stateV2();if(!current(check))return;
+          if(latest.kind==='waitingPass' && ['withdrawn','closed'].includes(latest.wait.state)){
+            if(saveAttempted && !recovery.store.forget(receipt.rideId,2,receipt.reference)){status.textContent='Couldn’t remove the old pass. Retry after checking browser storage.';return;}
+            close({forget:false});recovery.restart();panel.remove();return;
+          }
+          await load();
+        }catch(error){if(current(check)){if(error.passUnavailable)expire();else status.textContent='Couldn’t check this pass. Refresh before starting a new booking.';}}
+      }));
+    }
+  }
   async function load(mutation,{updating='Updating your meet-up…',buddyMutation=false,background=false}={}) {
-    if(!visible() || publicStatus==='loading' || publicStatus==='failed' || (mutation && (mutationInFlight || refreshButton.disabled)))return;
-    if(Date.parse(receipt.expiresAt)<=Date.now()){expire();return;}
+    if(!visible() || (mutation && (mutationInFlight || refreshButton.disabled)))return;
+    if(!accessLive()){expire();return;}
     pendingDraft=background?captureDraft():null;
     clear(Boolean(pendingDraft));const ticket=generation;refreshButton.disabled=true;
     watchDraftNavigation();
     status.textContent=mutation?updating:'Checking your event pass…';
     if(remembered)rememberStatus.textContent='Remembered on this browser. Checking its current access…';
     let failed='';
-    if(mutation) mutationInFlight=mutation();
+    if(mutation){
+      try{
+        const result=mutation();
+        const purpose=pass.pendingWait;
+        mutationInFlight=Promise.resolve(result).then(()=>{
+          if(purpose)acknowledgement=purpose==='wait-withdraw'?'Withdrawal reply received.':'Waiting-list request received.';
+        });
+      }catch(error){mutationInFlight=Promise.reject(error);}
+    }
     const pending=mutationInFlight;
     if(pending){
-      try{await pending;}catch(e){failed=buddyMutation?'Couldn’t confirm that change. Check the current pass below or contact the club.':e.message;}
+      try{await pending;}catch(e){failed=e.message==='A place is available. Check the booking form.'?'Places currently fit · your helper job is still booked':buddyMutation?'Couldn’t confirm that change. Check the current pass below or contact the club.':e.message;}
       finally{if(mutationInFlight===pending)mutationInFlight=null;}
     }
     try{
       if(!current(ticket))return;
-      const state=await pass.state();
-      if(!current(ticket))return;
+      if(pass.pendingWait){
+        status.textContent=[failed,'The club’s reply is unknown. Keep this page open to retry the same request.'].filter(Boolean).join(' ');
+        content.append(button('Retry same request',()=>{if(current(ticket))return load(()=>pass.retryWait(),{updating:'Retrying your request…'});}));
+        return;
+      }
+      const view=modern?await pass.stateV2():{kind:'booking',pass:await pass.state(),wait:null};
+      if(ticket!==generation || !visible())return;
+      if(!accessLive()){expire();return;}
+      scheduleExpiry();acknowledgement='';
+      if(view.kind==='waitingPass'){
+        status.textContent=failed;waitControls(view,ticket);
+        if(remembered)rememberStatus.textContent=rememberedMessage();
+        return;
+      }
+      const state=view.pass;
       if(remembered)rememberStatus.textContent=rememberedMessage();
+      const publicDetailsKnown=!['loading','failed','unavailable'].includes(publicStatus);
       const eventStatus=publicStatus==='on'?state.eventStatus:publicStatus;
       const authority=JSON.stringify({...state,eventStatus});
       const cards=eventStatus==='on'?state.meetups:[];
-      status.textContent=[failed,state.status==='removed'?'Booking removed.':eventStatus!=='on'?'Event status: '+eventStatus+'.':'Booking confirmed.'].filter(Boolean).join(' ');
+      const commitment=state.status==='removed'?'Booking removed.':'Booking confirmed.';
+      const eventNote=!publicDetailsKnown?'Public event details are unavailable.':eventStatus!=='on'?'Event status: '+eventStatus+'.':'';
+      status.textContent=[failed,commitment,eventNote].filter(Boolean).join(' ');
+      if(state.status==='reserved'){
+        if(!modern)priorNote.append(bookingNote);
+        else if(state.bikePlaces>0){
+          const line=node('p','Each rider and pillion needs a separate ride declaration.');
+          const href=state.declarationAvailable && publicEvent?.declarationAvailable && guestEventLink(publicEvent);
+          if(href && eventStatus==='on'){
+            const link=node('a','Open this event in the club app');link.href=href;link.className='ride-sign-in';line.append(node('span',' '),link);
+          }
+          priorNote.append(line);
+        }else if(state.helperJob)priorNote.append(node('p','Your helper job is booked: '+state.helperJob+'. Check in with the organiser on the day.'));
+      }
+      if(failed==='Places currently fit · your helper job is still booked')content.append(button('Back to your pass',()=>{if(current(ticket))return load();}));
+      if(view.wait)waitControls(view,ticket);
+      if(!publicDetailsKnown){
+        if(publicStatus==='unavailable' && state.status==='removed' && state.meetup?.status==='unavailable'){
+          const publication=state.meetup.id;
+          content.append(node('p','Your previous meet-up is unavailable.'),button('Leave meet-up',()=>{
+            if(current(ticket))return load(()=>pass.join(publication,false,'',0));
+          }));
+        }
+        return;
+      }
+      if(!view.wait || view.wait.state!=='waiting')helperControls(state,ticket);
+      if(state.status==='removed' && !state.meetup)return;
       content.append(node('h3','Meet before the ride'));
       const hasIntroduction=eventStatus==='on' && buddyCard(state,receipt.expiresAt) && ['requested','offered','confirmed'].includes(state.buddy?.status);
       function changeMeetup(action,area,changed=true) {
@@ -298,7 +454,7 @@ export function mountPass(container, title, pass, receipt, bookingNote, recovery
       if(e.passUnavailable)expire();
       else {
         clear();pass.invalidate?.();refreshButton.disabled=false;
-        status.textContent=[failed,'Couldn’t refresh your pass. Your earlier booking was recorded; its current status could not be checked. Refresh meet-ups to try again or contact the club at rustnutssmc@outlook.com.'].filter(Boolean).join(' ');
+        status.textContent=[acknowledgement,failed,'Couldn’t refresh your pass. Try again or contact the club at rustnutssmc@outlook.com.'].filter(Boolean).join(' ');
         if(remembered)rememberStatus.textContent=uncheckedMessage;
       }
     }}
@@ -313,18 +469,15 @@ export function mountPass(container, title, pass, receipt, bookingNote, recovery
       if(closed)return;
       publicStatus='loading';
       clear();pass.invalidate?.();
-      refreshButton.disabled=true;
-      status.textContent='Checking current events and meet-ups…';
+      refreshButton.disabled=false;
+      status.textContent='Checking current events…';
       if(remembered)rememberStatus.textContent='Remembered on this browser. Checking its current access…';
+      if(pass.pendingWait)void load();
     },
-    async finishPublicRefresh(nextStatus) {
+    async finishPublicRefresh(nextStatus,event) {
+      publicEvent=event;
       if(closed)return;
       publicStatus=nextStatus;
-      if(nextStatus==='failed'){
-        status.textContent='Couldn’t refresh events. Use Try again below to check current meet-ups.';
-        if(remembered)rememberStatus.textContent=uncheckedMessage;
-        return;
-      }
       await load();
     }
   };

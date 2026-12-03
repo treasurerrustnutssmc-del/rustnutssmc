@@ -82,3 +82,24 @@ test('storage verifies persisted values and recognises another tab clearing or r
  storage.setItem=()=>{};assert.equal(vault.save({...record,token:'b'.repeat(64)}),false);
  storage.removeItem=()=>{};assert.equal(vault.forget(ride),false);
 });
+
+test('v1 and wait-origin v2 survive independently for the same ride; old clients only enumerate v1',async()=>{
+ const {storage,vault}=await store();const wait={...record,version:2,token:'b'.repeat(64)};
+ assert.ok(vault.save(record));assert.ok(vault.save(wait));
+ assert.equal(vault.save({...wait,request:reference}),false);
+ const bookedKey='rustnuts.guest-pass.v1.'+ride,waitKey='rustnuts.guest-pass.v2.'+ride;
+ assert.equal(storage.getItem(bookedKey),JSON.stringify(record));assert.deepEqual(JSON.parse(storage.getItem(waitKey)),wait);
+ assert.deepEqual([...storage.data.keys()].filter(k=>k.startsWith('rustnuts.guest-pass.v1.')),[bookedKey]);
+ assert.equal(vault.changed({storageArea:storage,key:waitKey,oldValue:'before',newValue:null},ride,1),false);
+ assert.equal(vault.changed({storageArea:storage,key:waitKey,oldValue:'before',newValue:null},ride,2),true);
+ assert.ok(vault.forget(ride,2));assert.deepEqual(vault.list().records,[record]);
+ storage.setItem(waitKey,JSON.stringify({...wait,expiresAt:'2001-01-01T00:00:00Z'}));
+ assert.deepEqual(vault.list().expiredWaits,[ride]);assert.equal(storage.getItem(waitKey),null);
+});
+
+test('remembering or clearing one pass cannot overwrite another same-version receipt in storage',async()=>{
+ const {vault}=await store();const wait={...record,version:2};assert.equal(vault.save(wait),true);
+ const foreign={...wait,reference:'00000000-0000-4000-8000-000000000099',token:'c'.repeat(64)};
+ assert.equal(vault.save(foreign),false);assert.equal(vault.forget(ride,2,foreign.reference),false);
+ assert.deepEqual(vault.list().records,[wait]);assert.equal(vault.forget(ride,2,wait.reference),true);
+});

@@ -44,7 +44,7 @@ test('event details and exact app invitation are independent of declaration read
   }
 });
 
-test('closed and changed events stay discoverable, while only full rides with listed helper jobs keep a form', () => {
+test('closed and changed events stay discoverable, and full events keep the bike-party form even without helper jobs', () => {
   for (const state of [{ status: 'cancelled' }, { status: 'postponed' }, { status: 'finished' }, { bookingOpen: false }]) {
     const html = guestCharityEventHtml({ ...event, ...state });
     assert.doesNotMatch(html, /<form/);
@@ -55,9 +55,9 @@ test('closed and changed events stay discoverable, while only full rides with li
   const full = guestCharityEventHtml({ ...event, placesLeft: 0 });
   assert.match(full, /<form/);
   assert.match(full, /Helpers are still welcome/);
-  assert.match(full, /Helping with <span class="optional">\(required\)<\/span>/);
-  assert.match(full, /name="riding"[^>]*disabled/);
-  assert.doesNotMatch(guestCharityEventHtml({ ...event, placesLeft: 0, jobs: [] }), /<form/);
+  assert.match(full, /choose a job if you’re not riding/);
+  assert.doesNotMatch(full, /name="riding"[^>]*disabled/);
+  assert.match(guestCharityEventHtml({ ...event, placesLeft: 0, jobs: [] }), /<form/);
 });
 
 test('Melbourne times and exclusive all-day ends are explicit', () => {

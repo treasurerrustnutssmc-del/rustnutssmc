@@ -232,3 +232,37 @@ test('invalidating the pass while Buddy signing is pending prevents media downlo
  await pass.book();const current=await pass.state();const photos=pass.buddyPhotos(current.buddy);pass.invalidate();pending.forEach(resolve=>resolve());
  await assert.rejects(photos);assert.equal(downloads,0);pass.close();
 });
+
+test('waiting state checks the pass binding and terminal discriminant before allowing intake',async()=>{
+ const {restorePass}=await import('../app/guest-pass.js');
+ const record={version:2,...receipt,token:'d'.repeat(64)};
+ const wait={id:requestId,mode:'new',state:'withdrawn',version:2,places:null,job:null,reason:null,joinedAt:'2026-02-01T00:00:00Z'};
+ let remote={kind:'waitingPass',receipt,wait,eventStatus:'on'};
+ const pass=restorePass(record,async()=>Response.json({ok:true,state:remote}));
+ assert.equal((await pass.stateV2()).kind,'waitingPass');
+ for(const bad of [{receipt:{...receipt,reference:ride}},{wait:{...wait,state:'promoted'}},{wait:{...wait,places:2}},{wait:{...wait,mode:'helper'}}]){
+   remote={kind:'waitingPass',receipt,wait,eventStatus:'on',...bad};await assert.rejects(pass.stateV2());
+ }
+ remote=null;await assert.rejects(pass.stateV2(),e=>e.passUnavailable);
+ pass.close();
+});
+
+test('both current readers reconcile a lost Buddy request only after an observed active request or authority change',async()=>{
+ for(const version of [1,2]){
+   const requests=[];let buddy={...scope,status:'ended'};
+   const pass=createPass(ride,{},async(url,init)=>{
+     if(url.endsWith('/book'))return Response.json({ok:true,receipt});
+     const state=buddyState(buddy);Object.assign(state.booking,{riding:true,pillion:true,guests:0,job:null});
+     if(url.endsWith('/state-v2'))return Response.json({ok:true,state:{kind:'booking',pass:state,wait:null}});
+     if(url.endsWith('/state'))return Response.json({ok:true,state});
+     requests.push(JSON.parse(init.body).request);throw Error('unknown delivery');
+   });
+   const read=()=>version===2?pass.stateV2():pass.state();
+   await pass.book();await read();await assert.rejects(pass.requestBuddy(publication,selection,true));
+   await read();await assert.rejects(pass.requestBuddy(publication,selection,true));
+   assert.equal(requests[0],requests[1]);
+   buddy={...scope,status:'requested',request:requests[1]};await read();
+   buddy={...scope,status:'ended'};await read();await assert.rejects(pass.requestBuddy(publication,selection,true));
+   assert.notEqual(requests[2],requests[1]);pass.close();
+ }
+});
