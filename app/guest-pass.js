@@ -1,5 +1,6 @@
 import { SITE_API, SIGNUP_WORDS } from './site-api.js';
 import { recoveryRecord } from './guest-pass-recovery.js';
+import { readBuddy, buddyCard } from './guest-ride-buddy.js';
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const unavailable = 'Your event pass is unavailable. Keep this page open and try again.';
@@ -9,7 +10,7 @@ const refused = new Set([SIGNUP_WORDS.notOnWebsite,SIGNUP_WORDS.closed,SIGNUP_WO
   'That booking request cannot be reused.', 'This event pass is unavailable.', 'That guest meet-up is unavailable.',
   'Choose a party size within this booking.', 'Enter a name of 1 to 80 characters for the host.',
   'That email is already on the list for this ride. To change it, email the club.',
-  'These guest photos are unavailable. Refresh and try again.']);
+  'These guest photos are unavailable. Refresh and try again.', 'This introduction is unavailable.']);
 function check(ok) { if (!ok) throw new Error(unavailable); }
 function receiptOf(value, ride) {
   check(value && value.rideId === ride && uuid.test(value.reference) && Date.parse(value.expiresAt) > Date.now());
@@ -28,25 +29,25 @@ export function readState(value, receipt) {
     const r = m.recognition;
     const recognition = r && uuid.test(r.id) && uuid.test(r.portrait?.id) && uuid.test(r.bike?.id) &&
       r.portrait.id !== r.bike.id && typeof r.description === 'string'
-      ? { id:r.id, description:r.description, portrait:r.portrait.id, bike:r.bike.id } : null;
-    return { id:m.id, hostName:m.hostName, place:m.place, contactText:m.contactText, departsAt:m.departsAt, recognition };
+      ? { id:r.id.toLowerCase(), description:r.description, portrait:r.portrait.id.toLowerCase(), bike:r.bike.id.toLowerCase() } : null;
+    return { id:m.id.toLowerCase(), hostName:m.hostName, place:m.place, contactText:m.contactText, departsAt:m.departsAt, recognition };
   }) : [];
   let meetup = null;
   if (value.meetup) {
     const m = value.meetup;
     check(uuid.test(m.id) && ['joined','unavailable'].includes(m.status) && typeof m.displayName === 'string' && Number.isInteger(m.people));
-    meetup = { id:m.id, status:m.status, displayName:m.displayName, people:m.people };
+    meetup = { id:m.id.toLowerCase(), status:m.status, displayName:m.displayName, people:m.people };
   }
-  return { ...checked, status:booking.status, partySize:booking.partySize, eventStatus:value.eventStatus, meetups, meetup };
+  const buddy=readBuddy(value.buddy,value);
+  return { ...checked, status:booking.status, partySize:booking.partySize, eventStatus:value.eventStatus, meetups, meetup, ...(buddy?{buddy}:{}) };
 }
 
-export function photoLink(link) {
+export function photoLink(link,media) {
   const url = new URL(link.url);
   const prefix = '/storage/v1/object/sign/guest-meetup-media/';
-  const filename = url.pathname.slice(prefix.length);
   const expiry = Date.parse(link.expiresAt);
-  check(url.origin === new URL(SITE_API).origin && !url.username && !url.password && url.pathname.startsWith(prefix) &&
-    filename.endsWith('.jpg') && uuid.test(filename.slice(0,-4)) && url.searchParams.has('token') &&
+  check(uuid.test(media) && url.origin === new URL(SITE_API).origin && !url.username && !url.password && !url.hash &&
+    url.pathname===prefix+media+'.jpg' && [...url.searchParams.keys()].length===1 && url.searchParams.get('token') &&
     expiry > Date.now() && expiry <= Date.now()+65000);
   return { url:url.href, expiresAt:link.expiresAt };
 }
@@ -70,6 +71,7 @@ export function createPass(ride, input, request = fetch) {
 }
 function passSession(ride,token,signup,requestId,receipt,request) {
   let uncertain = false;
+  let current=null,attempt=null,needsRead=false,writing=false,readGeneration=0;
   async function post(path, extra = {}) {
     check(token);
     let response, body;
@@ -81,13 +83,45 @@ function passSession(ride,token,signup,requestId,receipt,request) {
     check(token);
     if (!response.ok || body?.ok !== true) {
       if ([400,429].includes(response.status) && refused.has(body?.error)) {
-        const error = new Error(body.error); error.refused = true;
+        const error = new Error(body.error); error.refused = true;error.retryable=response.status===429;
         if(response.status===400 && body.error==='This event pass is unavailable.')error.passUnavailable=true;
         throw error;
       }
       throw new Error(unavailable);
     }
     return body;
+  }
+  async function state() {
+    check(receipt);current=null;const ticket=++readGeneration;
+    const value=(await post('state')).state;
+    if(value===null){const error=new Error('This pass has expired or is no longer available.');error.passUnavailable=true;throw error;}
+    const checked=readState(value,receipt);check(ticket===readGeneration);
+    current=checked;needsRead=false;
+    if(attempt && (checked.status!=='reserved' || checked.eventStatus!=='on' || checked.meetup?.status!=='joined' ||
+      checked.meetup.id!==attempt.publication || (checked.buddy && (checked.buddy.selection!==attempt.selection ||
+        checked.buddy.publication!==attempt.publication || ['requested','offered','confirmed'].includes(checked.buddy.status)))))attempt=null;
+    return checked;
+  }
+  async function prepare() {
+    check(token && receipt && !writing);
+    if(needsRead)await state();
+    check(token && receipt && Date.parse(receipt.expiresAt)>Date.now() && !writing);
+  }
+  async function mutate(path,body) {
+    writing=true;needsRead=true;current=null;readGeneration++;
+    try{await post(path,body);}finally{writing=false;}
+  }
+  async function photos(path,card,assignment,valid=()=>Boolean(token)) {
+    const r=card.recognition;check(r && valid());
+    const links=await Promise.all([r.portrait,r.bike].map(async media=>photoLink((await post(path,{
+      ...(assignment?{request:assignment}:{}),publication:card.id,recognition:r.id,media})).photo,media)));
+    check(valid());
+    const blobs=await Promise.all(links.map(async link=>{
+      const response=await request(link.url,{cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
+      check(response.ok);const blob=await response.blob();check(blob.type==='image/jpeg');return blob;
+    }));
+    const until=Math.min(...links.map(link=>Date.parse(link.expiresAt)),Date.parse(receipt?.expiresAt),card.departsAt?Date.parse(card.departsAt):Infinity);
+    check(token && valid() && until>Date.now());return {blobs,until};
   }
   return {
     async book() {
@@ -113,28 +147,43 @@ function passSession(ride,token,signup,requestId,receipt,request) {
         throw error;
       }
     },
-    async state() {
-      check(receipt);
-      const value=(await post('state')).state;
-      if(value===null){const error=new Error('This pass has expired or is no longer available.');error.passUnavailable=true;throw error;}
-      return readState(value,receipt);
-    },
+    state,
     remember(store) {
       check(token && receipt && Date.parse(receipt.expiresAt)>Date.now());
       return store.save({version:1,...receipt,token});
     },
-    async join(publication,joined,displayName,people) { await post('meetup',{publication,joined,displayName,people}); },
-    async photos(card) {
-      const r=card.recognition;
-      const links = await Promise.all([r.portrait,r.bike].map(async media => photoLink((await post('photo',{
-        publication:card.id,recognition:r.id,media })).photo)));
-      const blobs = await Promise.all(links.map(async link => {
-        const response = await request(link.url,{cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
-        check(response.ok); const blob=await response.blob();check(blob.type==='image/jpeg');return blob;
-      }));
-      const until = Math.min(...links.map(l=>Date.parse(l.expiresAt)), Date.parse(receipt.expiresAt));
-      check(token && until>Date.now()); return { blobs, until };
+    async join(publication,joined,displayName,people) {
+      await prepare();await mutate('meetup',{publication,joined,displayName,people});
     },
-    close() { token=null; signup=null; receipt=null; }
+    async requestBuddy(publication,selection,consent) {
+      check(consent===true && uuid.test(publication) && uuid.test(selection));await prepare();
+      const buddy=current?.buddy;check(buddyCard(current,receipt.expiresAt) && buddy.publication===publication && buddy.selection===selection &&
+        (!buddy.status || buddy.status==='ended'));
+      if(!attempt || attempt.publication!==publication || attempt.selection!==selection)attempt={publication,selection,request:crypto.randomUUID()};
+      const pending=attempt;
+      try{
+        await mutate('buddy-request',{...pending,consent:true});
+        if(attempt===pending)attempt=null;
+      }catch(error){
+        // Generic ended state cannot identify an uncertain request. Only a known
+        // operation result or changed parent authority releases its retry ID.
+        if(error.refused && !error.retryable && attempt===pending)attempt=null;
+        throw error;
+      }
+    },
+    async cancelBuddy(request) {
+      check(uuid.test(request));await prepare();
+      check(buddyCard(current,receipt.expiresAt) && current.buddy.request===request && ['requested','offered','confirmed'].includes(current.buddy.status));
+      await mutate('buddy-cancel',{request});
+    },
+    photos(card) {return photos('photo',card);},
+    async buddyPhotos(buddy) {
+      const snapshot=current,card=buddyCard(snapshot,receipt?.expiresAt),active=snapshot?.buddy;
+      check(card && active.status==='confirmed' && active.request===buddy?.request && active.selection===buddy.selection &&
+        active.publication===buddy.publication && active.recognition && active.recognition===buddy.recognition && card.recognition?.id===active.recognition);
+      return photos('buddy-photo',card,active.request,()=>current===snapshot && Boolean(buddyCard(current,receipt?.expiresAt)));
+    },
+    invalidate() {current=null;needsRead=true;readGeneration++;},
+    close() { token=null; signup=null; receipt=null;current=null;attempt=null;readGeneration++; }
   };
 }
