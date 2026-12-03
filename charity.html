@@ -192,8 +192,10 @@
 <script type="module">
   import { guestCharityEventHtml, loadGuestCharityEvents, guestBookingProblem, signupFromForm, SIGNUP_WORDS, GUEST_EVENT_WORDS } from './app/site-api.js';
 
-  import { createPass } from './app/guest-pass.js';
+  import { createPass, restorePass } from './app/guest-pass.js';
   import { mountPass } from './app/guest-pass-view.js';
+  import { createRecoveryStore } from './app/guest-pass-recovery.js';
+  const recovery = createRecoveryStore();
   const passes = document.getElementById('guest-passes');
   const bookings = new Map();
   const panels = new Map();
@@ -201,18 +203,47 @@
   window.addEventListener('pagehide', () => {
     departed = true;
     generation++;
-    panels.forEach(panel => panel.close());
-    bookings.forEach(entry => entry.pass.close());
+    panels.forEach(panel => panel.dispose());
+    bookings.forEach(entry => entry.pass?.close());
     panels.clear(); bookings.clear(); passes.replaceChildren(); list.replaceChildren();
   });
   window.addEventListener('pageshow', e => {
-    if (e.persisted) { departed=false; pendingBookings=0; refresh.disabled=false; void load(); }
+    if (e.persisted) { departed=false; pendingBookings=0; refresh.disabled=false; restoreRemembered(); void load(); }
+  });
+  window.addEventListener('storage', e => {
+    for(const [rideId,panel] of panels)if(recovery.changed(e,rideId))panel.dispose('This pass was changed or forgotten in another tab. Its private details have closed here. Your booking was not changed.');
+  });
+  window.addEventListener('beforeunload', e => {
+    if(Array.from(bookings.values()).some(entry=>!entry.confirmed)){e.preventDefault();e.returnValue='';}
   });
   const list = document.getElementById('charity-rides');
   const status = document.getElementById('charity-status');
   const refresh = document.getElementById('charity-refresh');
   let generation = 0;
   let pendingBookings = 0;
+
+  function restoreRemembered() {
+    const saved=recovery.list();
+    const note=text=>{const p=document.createElement('p');p.textContent=text;return p;};
+    if(saved.unavailable)passes.append(note('This browser couldn’t read or clear remembered passes. If you booked before, contact the organisers before booking again.'));
+    for(const rideId of saved.expired){
+      bookings.set(rideId,{confirmed:true,pass:null});
+      passes.append(note('A remembered event pass has expired. This does not cancel a booking. Contact the organisers if you need help.'));
+    }
+    for(const record of saved.records){
+      // Reserve the form before any network read. Failure to reopen is never permission to rebook.
+      const entry={confirmed:true,pass:null};bookings.set(record.rideId,entry);
+      try {
+        entry.pass=restorePass(record);
+        const bookingNote=note('Your earlier booking was recorded. This does not record payment, a ride declaration or arrival. Check with the organiser about any remaining steps.');
+        const receipt={rideId:record.rideId,reference:record.reference,expiresAt:record.expiresAt};
+        panels.set(record.rideId,mountPass(passes,'Remembered event booking',entry.pass,receipt,bookingNote,{store:recovery,remembered:true}));
+      }catch{
+        const removed=recovery.forget(record.rideId);
+        passes.append(note('This remembered pass is no longer available. Contact the organisers about your booking.'+(removed?'':' This browser couldn’t remove its saved key. Clear this site’s browser data before sharing this browser.')));
+      }
+    }
+  }
 
   // One public source shared with the app. Errors never fall back to the broader legacy list.
   async function load() {
@@ -225,7 +256,9 @@
     const result = await loadGuestCharityEvents();
     if (request !== generation) return;
     for (const [rideId, panel] of panels) {
-      const current = result.ok ? result.events.find(event => event.rideId === rideId)?.status ?? 'unavailable' : 'failed';
+      const event = result.ok ? result.events.find(event => event.rideId === rideId) : null;
+      if(event)panel.setTitle(event.title);
+      const current = result.ok ? event?.status ?? 'unavailable' : 'failed';
       void panel.finishPublicRefresh(current);
     }
     list.setAttribute('aria-busy', 'false');
@@ -240,6 +273,7 @@
     if (location.hash.startsWith('#ride-')) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }
   refresh.addEventListener('click', load);
+  restoreRemembered();
   load();
 
   // Each form is checked here with the app's words, then sent into the app's sign-up sheet.
@@ -301,7 +335,7 @@
         const bookingNote = msg.cloneNode(true);
         bookingNote.removeAttribute('role'); bookingNote.removeAttribute('aria-live');
         msg.textContent='Your booking was recorded. See your event pass above.';
-        panels.set(event.rideId,mountPass(passes,event.title,entry.pass,result.receipt,bookingNote));
+        panels.set(event.rideId,mountPass(passes,event.title,entry.pass,result.receipt,bookingNote,{store:recovery,remembered:false}));
       } else {
         if(result.refused){
           entry=null;

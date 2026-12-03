@@ -9,20 +9,34 @@ function button(label, action) {
 }
 const departure = new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Melbourne',dateStyle:'medium',timeStyle:'short'});
 
-export function mountPass(container, title, pass, receipt, bookingNote) {
+export function mountPass(container, title, pass, receipt, bookingNote, recovery) {
   const panel=node('section');panel.className='charity-ride guest-pass';
   const heading=node('h2','Your event pass');heading.tabIndex=-1;
+  const eventHeading=node('h3',title);
   const content=node('div');const status=node('p');status.setAttribute('role','status');
   const refreshButton=button('Refresh meet-ups',()=>load());
+  let remembered=Boolean(recovery?.remembered);
+  const rememberedMessage=()=> 'Remembered on this browser until '+departure.format(new Date(receipt.expiresAt))+' Melbourne time. Forget pass removes the saved key.';
+  const uncheckedMessage='Remembered on this browser. Current access could not be checked.';
+  const rememberControls=node('div'),rememberStatus=node('p');rememberStatus.setAttribute('role','status');
+  const pageHint=node('p','Keep this page open. Reloading or leaving closes your pass unless you choose Remember on this browser. Your booking stays with the organisers.');
+  const rememberButton=button('Remember on this browser',()=>{
+    let saved=false;try{saved=pass.remember(recovery.store);}catch{}
+    if(saved){remembered=true;rememberButton.disabled=true;rememberStatus.textContent=rememberedMessage();}
+    else rememberStatus.textContent='Couldn’t remember this pass. Keep this page open or try Remember again.';
+  });
+  if(recovery){
+    rememberControls.append(node('p','Only remember on your own browser. Anyone using it can open this pass. No booking form, names or contact details are saved.'),rememberButton,rememberStatus);
+    if(recovery.remembered){rememberButton.disabled=true;rememberStatus.textContent='Remembered on this browser. Checking its current access…';}
+  }
   const forgetControls=node('div');
   const forgetButton=button('Forget pass',()=>{
-    forgetControls.replaceChildren(node('p','Forgetting closes this pass on this page. You cannot reopen it using a booking reference. Your booking stays with the organisers.'),
-      button('Confirm forget',close),button('Keep pass',()=>forgetControls.replaceChildren(forgetButton)));
+    forgetControls.replaceChildren(node('p','Forgetting closes this pass and removes its saved key from this browser. You cannot reopen it using a booking reference. Your booking stays with the organisers.'),
+      button('Confirm forget',()=>close()),button('Keep pass',()=>forgetControls.replaceChildren(forgetButton)));
   });
   forgetControls.append(forgetButton);
   let publicStatus='on', mutationInFlight=null;
-  panel.append(heading,node('h3',title),node('p','Keep this page open. Reloading or leaving closes your pass. Your booking stays with the organisers.'),
-    bookingNote,status,content,refreshButton,forgetControls);
+  panel.append(heading,eventHeading,pageHint,bookingNote,status,content,rememberControls,refreshButton,forgetControls);
   container.append(panel);heading.focus();
   let generation=0, photoGeneration=0, urls=[], photoTimer, expiryTimer, photoArea=null, closed=false;
   function clearPhotos() {
@@ -32,21 +46,26 @@ export function mountPass(container, title, pass, receipt, bookingNote) {
     urls.forEach(url=>URL.revokeObjectURL(url));urls=[];
   }
   function clear() {generation++;clearPhotos();content.replaceChildren();}
-  function close() {
+  function close({forget=true,message='This pass has closed. Your booking stays with the organisers. Contact them if you need help.'}={}) {
     if(closed)return;
-    closed=true;clear();clearTimeout(expiryTimer);pass.close();refreshButton.remove();forgetControls.remove();
-    status.textContent='This pass has closed. Your booking stays with the organisers. Contact them if you need help.';
+    closed=true;clear();clearTimeout(expiryTimer);pass.close();refreshButton.remove();forgetControls.remove();rememberControls.remove();pageHint.remove();
+    status.textContent=message;
+    if(forget && recovery && !recovery.store.forget(receipt.rideId)){
+      status.textContent=message+' This browser couldn’t remove its saved key. Clear this site’s browser data before sharing this browser.';
+      const retry=button('Retry forgetting',()=>{if(recovery.store.forget(receipt.rideId)){status.textContent=message;retry.remove();}});panel.append(retry);
+    }
     document.removeEventListener('visibilitychange',visibility);
   }
   function visibility() {
     if (document.hidden) clearPhotos();
-    else if (Date.parse(receipt.expiresAt)<=Date.now()) close();
+    else if (Date.parse(receipt.expiresAt)<=Date.now()) expire();
     else if (!refreshButton.disabled) void load();
   }
   document.addEventListener('visibilitychange',visibility);
+  function expire(){close({message:'This pass has expired or is no longer available. This does not cancel a booking. Contact the organisers if you need help.'});}
   function scheduleExpiry() {
     const left=Date.parse(receipt.expiresAt)-Date.now();
-    if(left<=0){close();return;}
+    if(left<=0){expire();return;}
     expiryTimer=setTimeout(scheduleExpiry,Math.min(left,2147483647));
   }
   scheduleExpiry();
@@ -71,6 +90,7 @@ export function mountPass(container, title, pass, receipt, bookingNote) {
     if(closed || publicStatus==='loading' || publicStatus==='failed')return;
     clear();const ticket=generation;refreshButton.disabled=true;
     status.textContent=mutation?'Updating your meet-up…':'Checking your event pass…';
+    if(remembered)rememberStatus.textContent='Remembered on this browser. Checking its current access…';
     let failed='';
     if(mutation) mutationInFlight=mutation();
     const pending=mutationInFlight;
@@ -82,6 +102,7 @@ export function mountPass(container, title, pass, receipt, bookingNote) {
       if(ticket!==generation)return;
       const state=await pass.state();
       if(ticket!==generation)return;
+      if(remembered)rememberStatus.textContent=rememberedMessage();
       const eventStatus=publicStatus==='on'?state.eventStatus:publicStatus;
       const cards=eventStatus==='on'?state.meetups:[];
       status.textContent=[failed,state.status==='removed'?'Booking removed.':eventStatus!=='on'?'Event status: '+eventStatus+'.':'Booking confirmed.'].filter(Boolean).join(' ');
@@ -113,24 +134,34 @@ export function mountPass(container, title, pass, receipt, bookingNote) {
         article.append(form);
         content.append(article);
       }
-    }catch(e){if(ticket===generation)status.textContent=[failed,'Couldn’t refresh your pass. Your confirmed booking was recorded. Contact the organisers if you need help.'].filter(Boolean).join(' ');}
+    }catch(e){if(ticket===generation){
+      if(e.passUnavailable)expire();
+      else {
+        status.textContent=[failed,'Couldn’t refresh your pass. Your earlier booking was recorded; its current status could not be checked. Refresh meet-ups to try again or contact the organisers.'].filter(Boolean).join(' ');
+        if(remembered)rememberStatus.textContent=uncheckedMessage;
+      }
+    }}
     finally{if(ticket===generation)refreshButton.disabled=false;}
   }
   void load();
   return {
     close,
+    dispose(message) { close({forget:false,...(message?{message}:{})}); },
+    setTitle(nextTitle) { eventHeading.textContent=nextTitle; },
     beginPublicRefresh() {
       if(closed)return;
       publicStatus='loading';
       clear();
       refreshButton.disabled=true;
       status.textContent='Checking current events and meet-ups…';
+      if(remembered)rememberStatus.textContent='Remembered on this browser. Checking its current access…';
     },
     async finishPublicRefresh(nextStatus) {
       if(closed)return;
       publicStatus=nextStatus;
       if(nextStatus==='failed'){
         status.textContent='Couldn’t refresh events. Use Try again below to check current meet-ups.';
+        if(remembered)rememberStatus.textContent=uncheckedMessage;
         return;
       }
       await load();

@@ -1,4 +1,5 @@
 import { SITE_API, SIGNUP_WORDS } from './site-api.js';
+import { recoveryRecord } from './guest-pass-recovery.js';
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const unavailable = 'Your event pass is unavailable. Keep this page open and try again.';
@@ -50,15 +51,24 @@ export function photoLink(link) {
   return { url:url.href, expiresAt:link.expiresAt };
 }
 
+// Recovery has no signup payload or request ID and can never submit a booking.
+export function restorePass(value, request = fetch) {
+  const record=recoveryRecord(value);
+  const receipt=receiptOf(record,record.rideId);
+  return passSession(record.rideId,record.token,null,null,receipt,request);
+}
+
 // Each closure owns exactly one booking request. Closing drops its credential and original personal details.
 export function createPass(ride, input, request = fetch) {
   check(uuid.test(ride));
   const bytes = crypto.getRandomValues(new Uint8Array(32));
-  let token = Array.from(bytes, n => n.toString(16).padStart(2,'0')).join('');
+  const token = Array.from(bytes, n => n.toString(16).padStart(2,'0')).join('');
   const requestId = crypto.randomUUID();
-  let signup = { name:input.name, email:input.email, phone:input.phone, riding:input.riding, pillion:input.pillion,
+  const signup = { name:input.name, email:input.email, phone:input.phone, riding:input.riding, pillion:input.pillion,
     guests:input.guests, guestNames:input.guestNames, job:input.job, notes:input.notes };
-  let receipt = null;
+  return passSession(ride,token,signup,requestId,null,request);
+}
+function passSession(ride,token,signup,requestId,receipt,request) {
   let uncertain = false;
   async function post(path, extra = {}) {
     check(token);
@@ -71,7 +81,9 @@ export function createPass(ride, input, request = fetch) {
     check(token);
     if (!response.ok || body?.ok !== true) {
       if ([400,429].includes(response.status) && refused.has(body?.error)) {
-        const error = new Error(body.error); error.refused = true; throw error;
+        const error = new Error(body.error); error.refused = true;
+        if(response.status===400 && body.error==='This event pass is unavailable.')error.passUnavailable=true;
+        throw error;
       }
       throw new Error(unavailable);
     }
@@ -79,6 +91,7 @@ export function createPass(ride, input, request = fetch) {
   }
   return {
     async book() {
+      check(requestId && token);
       if (receipt) return receipt;
       try {
         if (uncertain) {
@@ -100,7 +113,16 @@ export function createPass(ride, input, request = fetch) {
         throw error;
       }
     },
-    async state() { check(receipt); return readState((await post('state')).state,receipt); },
+    async state() {
+      check(receipt);
+      const value=(await post('state')).state;
+      if(value===null){const error=new Error('This pass has expired or is no longer available.');error.passUnavailable=true;throw error;}
+      return readState(value,receipt);
+    },
+    remember(store) {
+      check(token && receipt && Date.parse(receipt.expiresAt)>Date.now());
+      return store.save({version:1,...receipt,token});
+    },
     async join(publication,joined,displayName,people) { await post('meetup',{publication,joined,displayName,people}); },
     async photos(card) {
       const r=card.recognition;

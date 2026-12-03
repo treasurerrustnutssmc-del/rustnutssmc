@@ -48,5 +48,5 @@ test('privacy page names WillyWeather for ride weather, matching the app policy'
   const html = readFileSync(new URL('../app/privacy.html', import.meta.url), 'utf8');
   assert.ok(html.includes('WillyWeather (Bureau of Meteorology forecasts)'), 'names WillyWeather');
   assert.ok(!html.includes('Open-Meteo gives ride weather. Your phone asks it directly'), 'old Open-Meteo-only wording gone');
-  assert.ok(html.includes('Last updated 02/12/2026'), 'date bumped');
+  assert.ok(html.includes('Last updated 03/12/2026'), 'date matches the reviewed member-tools and pass-recovery policy');
 });
