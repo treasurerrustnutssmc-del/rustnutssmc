@@ -1,0 +1,7 @@
+# Website guest event pass
+
+Approved bounded website integration, 2 December 2026. All new website bookings use the atomic guest-pass booking endpoint. The legacy endpoint remains available for older clients. Validate the same event, fields, availability and honeypot before sending. Generate a browser-cryptographic token and request ID. After a lost reply retry that exact credential and immutable payload. Only a matching valid receipt confirms booking. Never exchange a reference for access. Confirmed bookings survive pass-read failures.
+
+Each booked event has its own in-memory panel outside the refreshed event list. Allowlisted guest state lists approved meet-ups, safe host labels, departure/place/contact instructions and the guest’s chosen name/party. Joining, changing and leaving are explicit and followed by a fresh read. Clear old meet-ups before refresh. Keep declarations, payment and arrival separate. No device storage, URL credential, logging, external navigation or backend change.
+
+Render host and bike photos only on an explicit per-card request. Validate same-project signed URLs, fetch both with no-store and no referrer, display transient blob URLs, revoke both on expiry, change, failure, hide or page departure. Ignore superseded responses. Use incumbent phone form, buttons, status messages, responsive image sizing and keyboard focus. Verify with synthetic records only.

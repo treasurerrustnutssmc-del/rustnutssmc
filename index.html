@@ -606,37 +606,13 @@
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
-<script>
+<script type="module">
+import { eventColor, eventLabelText, cleanDescription, upcomingByChapter, eventDateLabel, calendarEvent, CALENDAR_TIME_ZONE, melbourneCalendarTime } from './app/ride-calendar.js';
 (function () {
-var LABEL_COLORS = {
-'North': '#000000',
-'West': '#D2D2D2',
-'Rustnuts': '#B92632',
-'Supported Club Rides': '#0B8043',
-'Non-Nuts Events': '#8E24AA'
-};
-var DEFAULT_COLOR = '#A71111';
 var WORKER_URL = 'https://rustnuts-calendar-proxy.cdyson.workers.dev/';
 
-// Google Calendar's custom coloured 'Event labels' picker is not exposed via
-// the Calendar API, even to an authenticated service account. So each ride's
-// label is read from a tag typed into the event's description, e.g.
-// "Label: West" or "Label: North". Add Label: West / North / Rustnuts /
-// Supported Club Rides / Non-Nuts Events anywhere in an event's description
-// to colour it. West/North list under that chapter only; Rustnuts (a
-// whole-club ride) lists under BOTH chapters' upcoming rides.
-var LABEL_ALIASES = {
-'north': 'North',
-'west': 'West',
-'rustnuts': 'Rustnuts',
-'supported club rides': 'Supported Club Rides',
-'supported club ride': 'Supported Club Rides',
-'non-nuts events': 'Non-Nuts Events',
-'non nuts events': 'Non-Nuts Events',
-'non-nuts event': 'Non-Nuts Events',
-'non nuts event': 'Non-Nuts Events'
-};
-var LABEL_TAG_RE = /label\s*:\s*([^\n\r<]+)/i;
+// The shared feed carries every chosen label and the host. Calendar-worker fallback
+// reads repeated/comma-separated Label tags. Whole-club rides list under both chapters.
 
 function escapeHtml(str) {
 return String(str || '').replace(/[&<>"']/g, function (c) {
@@ -648,38 +624,6 @@ function linkify(escapedStr) {
 return escapedStr.replace(/(https?:\/\/[^\s<]+)/g, function (url) {
 return '<a href="' + url + '" target="_blank" rel="noopener">' + url + '</a>';
 });
-}
-
-function labelFromDescription(item) {
-var desc = item.description || '';
-var m = desc.match(LABEL_TAG_RE);
-if (!m) return null;
-var raw = m[1].trim().toLowerCase().replace(/\s+/g, ' ');
-return LABEL_ALIASES[raw] || null;
-}
-
-// The colour comes from the event's Label tag alone. The club app reads the same tag when it syncs
-// the calendar and sends its answer in the ride feed, so an untagged event is coloured the same way
-// in both places (the calendar's own colour); the old hand-kept list of older events is gone.
-function eventLabel(item) {
-return labelFromDescription(item);
-}
-
-function eventColor(item) {
-var label = eventLabel(item);
-return (label && LABEL_COLORS[label]) || DEFAULT_COLOR;
-}
-
-function cleanDescription(item) {
-var desc = item.description || '';
-  desc = desc.replace(LABEL_TAG_RE, '');
-  desc = desc.replace(/<br\s*\/?>/gi, '\n');
-  desc = desc.replace(/<\/(p|div)>/gi, '\n');
-  desc = desc.replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, '$1');
-  desc = desc.replace(/<[^>]+>/g, '');
-  desc = desc.replace(/&nbsp;/gi, ' ');
-  desc = desc.replace(/\n{3,}/g, '\n\n');
-  return desc.trim();
 }
 
 var eventsPromise = null;
@@ -710,23 +654,14 @@ var calendarEl = document.getElementById('rustnuts-calendar');
 if (calendarEl) {
 var calendar = new FullCalendar.Calendar(calendarEl, {
 initialView: 'dayGridMonth',
+timeZone: CALENDAR_TIME_ZONE,
+now: function () { return melbourneCalendarTime(); },
 height: 600,
 firstDay: 1,
 headerToolbar: { left: 'title', center: '', right: 'prev,next today' },
 events: function (fetchInfo, successCallback, failureCallback) {
 fetchEvents().then(function (items) {
-var events = items.map(function (item) {
-var color = eventColor(item);
-return {
-title: item.summary || '(No title)',
-start: item.start.dateTime || item.start.date,
-end: item.end.dateTime || item.end.date,
-allDay: !item.start.dateTime,
-url: item.htmlLink,
-backgroundColor: color,
-borderColor: color
-};
-});
+var events = items.map(calendarEvent);
 successCallback(events);
 }).catch(function (err) {
 console.error('Rustnuts calendar error:', err);
@@ -752,33 +687,20 @@ var listEls = {
 };
 if (listEls.West || listEls.North) {
 fetchEvents().then(function (items) {
-var today = new Date();
-today.setHours(0, 0, 0, 0);
-var byChapter = { West: [], North: [] };
-items.forEach(function (item) {
-var label = eventLabel(item);
-if (label !== 'West' && label !== 'North' && label !== 'Rustnuts') return;
-var startStr = item.start.dateTime || item.start.date;
-var startDate = new Date(startStr);
-if (startDate < today) return;
-if (label === 'Rustnuts') {
-byChapter.West.push({ item: item, startDate: startDate });
-byChapter.North.push({ item: item, startDate: startDate });
-} else {
-byChapter[label].push({ item: item, startDate: startDate });
-}
-});
+var byChapter = upcomingByChapter(items);
 ['West', 'North'].forEach(function (chapter) {
 var el = listEls[chapter];
 if (!el) return;
 var rides = byChapter[chapter].sort(function (a, b) { return a.startDate - b.startDate; });
 el.innerHTML = !rides.length ? '<p class="cal-note">No upcoming rides listed yet. Check the calendar below or follow us on Facebook for the latest.</p>' : rides.map(function (r) {
-var dateLabel = r.startDate.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' });
+var dateLabel = eventDateLabel(r.item);
 var color = eventColor(r.item);
+var labelText = eventLabelText(r.item);
 var descText = cleanDescription(r.item);
 var desc = descText ? (' &middot; ' + linkify(escapeHtml(descText)).replace(/\n/g, '<br>')) : '';
 return '<div class="ride"><div class="marker" style="background:' + color + '"></div>'
 + '<div><h3>' + escapeHtml(r.item.summary || '(No title)') + '</h3>'
++ (labelText ? '<p class="ride-labels">' + escapeHtml(labelText) + '</p>' : '')
 + '<p>' + dateLabel + desc + '</p></div></div>';
 }).join('');
 });

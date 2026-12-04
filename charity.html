@@ -61,6 +61,18 @@
   .charity-cause{color:var(--bone-dim);font-size:1.05rem}
   .charity-cause strong{color:var(--bone);font-family:var(--stencil);letter-spacing:0.03em;font-weight:400;font-size:1.15rem}
   .charity-about{color:var(--bone-dim);white-space:pre-line}
+  .charity-when{color:var(--bone);margin:12px 0 6px;font-variant-numeric:tabular-nums}
+  .charity-ride{overflow-wrap:anywhere;scroll-margin-top:110px}
+  .charity-list{display:grid;gap:28px}
+  .guest-pass{overflow-wrap:anywhere}.guest-pass article{border-top:1px solid var(--steel);padding-top:20px;margin-top:20px}.guest-pass .btn{margin:8px 0;min-height:48px}.guest-pass img{width:min(100%,260px);height:auto;vertical-align:top;margin:8px 8px 8px 0}.guest-pass .enquiry{margin:12px 0}.guest-pass h3{margin:14px 0 5px}
+  .charity-booking summary{font-family:var(--stencil);font-size:1.1rem;color:var(--bone);padding:14px 0;min-height:48px;cursor:pointer}
+  .charity-booking[open] summary{margin-bottom:10px}
+  .charity-booking .enquiry{margin-top:20px}
+  .charity-booking summary:focus-visible,.charity-ride a:focus-visible,.charity-refresh:focus-visible,.enquiry :is(input,select,textarea,button):focus-visible{outline:2px solid var(--bone);outline-offset:4px}
+  .charity-refresh{justify-self:center;min-height:44px}
+  .charity-refresh[hidden],.charity-status[hidden]{display:none}
+  .enquiry-row>*{min-width:0}
+  @media(max-width:390px){section.block{padding-inline:16px}.charity-ride{padding:22px 18px}}
   .charity-note{color:var(--bone-dim);padding:12px 14px;background:rgba(255,255,255,0.04);border-radius:4px}
   .ride-sign-in{color:var(--bone);text-decoration:underline;text-underline-offset:0.16em}
   .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
@@ -108,6 +120,12 @@
   .enquiry select option{background:var(--steel);color:var(--bone)}
   .enquiry input[type=checkbox]{accent-color:var(--red-bright);width:20px;height:20px}
   .enquiry input[disabled]{opacity:0.5}
+  .enquiry .wait-consent{display:flex;align-items:center;gap:12px;min-height:48px;color:var(--bone);font:inherit;text-transform:none;letter-spacing:normal;cursor:pointer}
+  .wait-consent input{flex:none}
+  .wait-review{display:grid;gap:12px}
+  .wait-review:empty{display:none}
+  .wait-review .btn{white-space:normal;min-height:48px}
+  .guest-pass .btn:focus-visible{outline:2px solid var(--bone);outline-offset:4px}
 </style>
 </head>
 <body>
@@ -137,12 +155,15 @@
 
 <section class="charity-hero">
   <h1 class="display">Charity Rides</h1>
-  <p>Our charity runs are open to everyone: friends, family, other clubs. Sign up to ride, bring a pillion or a few mates, or lend a hand on the day. The organisers see your answer straight away.</p>
+  <p>Our charity runs are open to everyone: friends, family, other clubs. Sign up to ride, bring a pillion or a few mates, or lend a hand on the day. No club account needed.</p>
 </section>
 
 <section class="block">
-  <div class="wrap" id="charity-rides">
-    <p class="charity-status" id="charity-status" role="status" aria-live="polite">Loading the rides…</p>
+  <div class="wrap">
+    <p class="charity-status" id="charity-status" role="status" aria-live="polite">Checking charity events…</p>
+    <div class="charity-list" id="guest-passes"></div>
+    <div class="charity-list" id="charity-rides" aria-busy="true"></div>
+    <button type="button" class="btn btn-primary charity-refresh" id="charity-refresh" hidden>Try again</button>
   </div>
   <p class="charity-privacy" style="margin-top:34px">Your name, email, phone and answers go only to the people running that ride and are deleted with it. To change your answer or come off the list, <a href="mailto:rustnutssmc@outlook.com">email the club</a>.</p>
 </section>
@@ -175,47 +196,230 @@
 </script>
 
 <script type="module">
-  import { charityRideHtml, loadCharityRides, sendCharitySignup, signupFromForm, SIGNUP_WORDS } from './app/site-api.js';
+  import { guestCharityEventHtml, loadGuestCharityEvents, guestBookingProblem, signupFromForm, SIGNUP_WORDS, GUEST_EVENT_WORDS } from './app/site-api.js';
 
+  import { createPass, createWaitPass, restorePass } from './app/guest-pass.js';
+  import { mountPass, showWaitConsent } from './app/guest-pass-view.js';
+  import { createRecoveryStore } from './app/guest-pass-recovery.js';
+  const recovery = createRecoveryStore();
+  const passes = document.getElementById('guest-passes');
   const list = document.getElementById('charity-rides');
   const status = document.getElementById('charity-status');
-
-  // The rides come from the club app: only the ones whose organiser chose to take website sign-ups.
-  loadCharityRides().then((rides) => {
-    const html = rides.map(charityRideHtml).join('');
-    if (!html) { status.textContent = SIGNUP_WORDS.none; return; }
-    status.remove();
-    list.innerHTML = html;
-    list.querySelectorAll('form.charity-form').forEach(wire);
-  });
-
-  // Each form is checked here with the app's words, then sent into the app's sign-up sheet.
-  function wire(form) {
-    const jobs = JSON.parse(form.dataset.jobs || '[]');
-    const msg = form.querySelector('.enquiry-msg');
-    const send = form.querySelector('button[type=submit]');
-    const riding = form.querySelector('input[name=riding]');
-    const pillion = form.querySelector('input[name=pillion]');
-    const signIn = form.closest('.charity-ride').querySelector('.ride-sign-in');
-    const syncPillion = () => { if (riding && pillion && !riding.disabled) { pillion.disabled = !riding.checked; if (!riding.checked) pillion.checked = false; } };
-    riding?.addEventListener('change', syncPillion);
-    syncPillion();
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const input = signupFromForm(new FormData(form));
-      msg.className = 'enquiry-msg'; msg.textContent = '';
-      send.disabled = true; send.textContent = 'Sending…';
-      const result = await sendCharitySignup(input, jobs);
-      send.disabled = false; send.textContent = 'Sign Up';
-      if (result.ok) {
-        form.reset(); syncPillion();
-        msg.className = 'enquiry-msg good'; msg.textContent = SIGNUP_WORDS.thanks;
-        if (signIn && (input.riding || input.guests > 0)) {
-          msg.append(' Each rider and pillion still needs a separate sign-in. ', signIn.cloneNode(true));
-        }
-      } else {
-        msg.className = 'enquiry-msg bad'; msg.textContent = result.error;
+  const refresh = document.getElementById('charity-refresh');
+  const entries = new Map();
+  const drafts = new Map();
+  let generation=0, departed=false, blurred=false;
+  const visible=()=>!departed && !blurred && !document.hidden;
+  const key=(ride,version)=>version+' '+ride;
+  const note=text=>{const p=document.createElement('p');p.textContent=text;return p;};
+  const forRide=ride=>Array.from(entries.values()).filter(e=>e.ride===ride);
+  const pending=()=>Array.from(entries.values()).some(e=>e.pass && !e.completed);
+  function dropDrafts(){
+    for(const draft of drafts.values())draft.cancel();
+    drafts.clear();
+  }
+  function updateRefresh(){refresh.disabled=pending();}
+  function mount(entry){
+    if(entry.panel || !entry.receipt || !visible())return;
+    const info=note('');
+    entry.panel=mountPass(passes,entry.event?.title || 'Remembered event pass',entry.pass,entry.receipt,info,{
+      version:entry.version,store:recovery,remembered:entry.remembered,event:entry.event,
+      restart:()=>{if(entries.get(key(entry.ride,entry.version))===entry){entries.delete(key(entry.ride,entry.version));void load();}}
+    });
+  }
+  function restoreRemembered(){
+    const saved=recovery.list();
+    if(saved.unavailable)passes.append(note('This browser couldn’t read or clear remembered passes. If you already sent a request, contact the organisers before sending another.'));
+    for(const [version,rides] of [[1,saved.expired],[2,saved.expiredWaits??[]]]){
+      for(const ride of rides){
+        entries.set(key(ride,version),{ride,version,completed:true});
+        passes.append(note('A remembered event pass has expired. Contact the organisers about your booking or bike request.'));
       }
+    }
+    for(const {rideId:ride,version} of saved.invalid??[]){
+      entries.set(key(ride,version),{ride,version,completed:true});
+      passes.append(note('A remembered pass is unavailable. Contact the organisers before sending another request.'));
+    }
+    for(const record of saved.records){
+      const entry={ride:record.rideId,version:record.version,remembered:true,completed:true};
+      entries.set(key(entry.ride,entry.version),entry);
+      try{
+        entry.pass=restorePass(record);
+        entry.receipt={rideId:record.rideId,reference:record.reference,expiresAt:record.expiresAt};
+        mount(entry);
+      }catch{
+        const gone=recovery.forget(entry.ride,entry.version);
+        passes.append(note('This pass is unavailable. Contact the organisers.'+(gone?'':' Clear this site’s browser data before sharing this browser.')));
+      }
+    }
+  }
+  window.addEventListener('pagehide',()=>{
+    departed=true;generation++;dropDrafts();
+    for(const e of entries.values()){e.panel?.dispose();e.pass?.close();}
+    entries.clear();passes.replaceChildren();list.replaceChildren();
+  });
+  window.addEventListener('pageshow',e=>{
+    if(e.persisted){departed=false;blurred=false;restoreRemembered();updateRefresh();void load();}
+  });
+  function suspendForms(){generation++;dropDrafts();list.replaceChildren();}
+  window.addEventListener('blur',()=>{blurred=true;suspendForms();});
+  window.addEventListener('focus',()=>{blurred=false;if(visible())void load();});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendForms();else if(visible())void load();});
+  window.addEventListener('storage',e=>{
+    for(const entry of entries.values()){
+      if(!entry.completed || !recovery.changed(e,entry.ride,entry.version))continue;
+      entry.panel?.dispose('This pass changed or was forgotten in another tab. Its private details have closed here.');
+      entry.pass?.close();entry.receipt=null;
+    }
+    // A pass newly remembered for an open intake also supersedes its unsubmitted confirmation.
+    let resetForm=false;
+    for(const [ride,draft] of drafts){
+      if(recovery.changed(e,ride,1) || recovery.changed(e,ride,2)){draft.cancel();drafts.delete(ride);resetForm=true;}
+    }
+    if(e.newValue && !departed) {
+      for(const record of recovery.list().records){
+        if(entries.has(key(record.rideId,record.version)) || forRide(record.rideId).some(item=>!item.completed))continue;
+        const entry={ride:record.rideId,version:record.version,remembered:true,completed:true,
+          receipt:{rideId:record.rideId,reference:record.reference,expiresAt:record.expiresAt},pass:restorePass(record)};
+        entries.set(key(entry.ride,entry.version),entry);mount(entry);
+      }
+      resetForm=true;
+    }
+    if(resetForm && visible())void load();
+  });
+  window.addEventListener('beforeunload',e=>{
+    if(pending() || Array.from(entries.values()).some(entry=>entry.pass?.pendingWait)){e.preventDefault();e.returnValue='';}
+  });
+  async function load(){
+    if(!visible())return;
+    const ticket=++generation;dropDrafts();
+    entries.forEach(e=>e.panel?.beginPublicRefresh());
+    list.replaceChildren();list.setAttribute('aria-busy','true');
+    status.hidden=false;status.textContent='Checking charity events…';refresh.hidden=true;
+    const result=await loadGuestCharityEvents();
+    if(ticket!==generation || !visible())return;
+    const events=new Map((result.events??[]).map(e=>[e.rideId,e]));
+    for(const entry of entries.values()){
+      const event=events.get(entry.ride);entry.event=event;
+      if(!entry.panel){mount(entry);if(entry.panel && event)continue;}
+      if(event)entry.panel?.setTitle(event.title);
+      void entry.panel?.finishPublicRefresh(result.ok?event?.status??'unavailable':'failed',event);
+    }
+    list.setAttribute('aria-busy','false');refresh.hidden=false;refresh.textContent=result.ok?'Refresh events':'Try again';updateRefresh();
+    if(!result.ok)status.textContent=result.error;
+    else if(!result.events.length)status.textContent=GUEST_EVENT_WORDS.none;
+    else{
+      status.hidden=true;list.innerHTML=result.events.map(guestCharityEventHtml).join('');
+      list.querySelectorAll('form.charity-form').forEach(form=>wire(form,events.get(form.dataset.ride),ticket));
+    }
+    // A still-live unknown command remains retryable even after the public form closes.
+    for(const entry of entries.values()){
+      if(entry.completed || !entry.pass)continue;
+      if(!events.get(entry.ride)?.bookingOpen || events.get(entry.ride)?.status!=='on'){
+        const form=document.createElement('form');form.className='enquiry charity-form';
+        const msg=note(''),send=document.createElement('button');msg.className='enquiry-msg';msg.setAttribute('role','status');
+        send.type='submit';send.className='btn btn-primary';form.append(msg,send);list.append(form);
+        wire(form,{rideId:entry.ride},ticket);
+      }
+    }
+    if(location.hash.startsWith('#ride-'))document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }
+  refresh.addEventListener('click',load);
+  restoreRemembered();
+  void load();
+
+  function wire(form,event,ticket){
+    const ride=event.rideId;
+    const active=()=>visible() && ticket===generation;
+    const claimed=forRide(ride);
+    let entry=claimed.find(e=>!e.completed);
+    if(!entry && claimed.length){
+      form.replaceChildren(document.createTextNode('See your event pass above. If you can’t reopen it, contact the club.'));
+      return;
+    }
+    const msg=form.querySelector('.enquiry-msg'),send=form.querySelector('button[type=submit]');
+    const riding=form.querySelector('input[name=riding]'),pillion=form.querySelector('input[name=pillion]');
+    const area=document.createElement('div');area.className='wait-review';form.append(area);
+    let controls=[],preparing=false,lateFull=null,knownFit=0;
+    const syncPillion=()=>{if(riding && pillion && !riding.disabled){pillion.disabled=!riding.checked;if(!riding.checked)pillion.checked=false;}};
+    const details=()=>signupFromForm(new FormData(form));
+    const bikeCount=input=>Number(input.riding)+Number(input.pillion)+input.guests;
+    function label(){
+      if(!riding || entry || preparing)return;
+      const n=bikeCount(details());send.textContent=(lateFull!==null && n>=lateFull || event.placesLeft!=null && n>Math.max(event.placesLeft,knownFit))?'Review waiting-list request':'Sign Up';
+    }
+    riding?.addEventListener('change',()=>{syncPillion();label();});form.addEventListener('input',label);
+    function lock(){
+      controls=Array.from(form.elements).map(n=>[n,n.disabled]);for(const [n] of controls)n.disabled=true;
+    }
+    function unlock(){
+      for(const [n,disabled] of controls)n.disabled=disabled;
+      preparing=false;send.hidden=false;send.disabled=false;syncPillion();label();
+    }
+    function feedback(message){msg.className='enquiry-msg bad';msg.textContent=message;}
+    function offerRetry(){
+      for(const c of form.elements)if(c!==send)c.disabled=true;
+      send.hidden=false;send.disabled=!!entry.busy;send.textContent=entry.version===2?'Retry same request':'Retry same booking';
+      feedback(entry.busy?'Waiting for the club’s reply…':'Keep this page open and retry the same request. If you leave, check a remembered pass or contact the club.');
+    }
+    async function deliver(write){
+      const owner=entry;if(owner.busy)return;
+      owner.busy=true;updateRefresh();send.disabled=true;form.setAttribute('aria-busy','true');
+      msg.textContent='Sending your request…';
+      try{
+        const receipt=await write();if(departed || entries.get(key(ride,owner.version))!==owner)return;
+        owner.receipt=receipt;owner.completed=true;owner.event=event;
+        if(active()){
+          form.reset();msg.textContent='See your event pass above.';form.replaceChildren(msg);
+          mount(owner);
+        }else if(visible())void load();
+      }catch(error){
+        if(departed || entries.get(key(ride,owner.version))!==owner)return;
+        if(error.refused){
+          entries.delete(key(ride,owner.version));owner.pass.close();entry=null;
+          if(active()){
+            if(error.message===SIGNUP_WORDS.full){lateFull=owner.places;knownFit=0;}
+            if(error.message==='A place is available. Check the booking form.'){knownFit=owner.places;lateFull=null;}
+            unlock();feedback(error.message);
+          }else if(visible())void load();
+        }else if(active()){owner.busy=false;area.replaceChildren();offerRetry();}
+        else if(visible())void load();
+      }finally{
+        owner.busy=false;updateRefresh();if(active())form.setAttribute('aria-busy','false');
+      }
+    }
+    async function review(input){
+      preparing=true;lock();send.hidden=true;msg.textContent='Checking this waiting-list request…';
+      let pass;
+      const draft={cancel(){pass?.close();area.replaceChildren();preparing=false;}};
+      drafts.set(ride,draft);
+      const current=()=>active() && drafts.get(ride)===draft;
+      const back=()=>{if(current()){drafts.delete(ride);draft.cancel();unlock();msg.textContent='';}};
+      try{
+        pass=createWaitPass(ride);
+        const context=await pass.beginWait('new');if(!current())return;
+        if(!context){back();feedback('Couldn’t prepare this request. Refresh events or contact the club.');return;}
+        msg.textContent='';
+        showWaitConsent(area,context,input,{current,back,submit:()=>{
+          if(!current())return;
+          drafts.delete(ride);area.replaceChildren();entry={ride,version:2,pass,places:bikeCount(input),event};
+          entries.set(key(ride,2),entry);
+          return deliver(()=>pass.submitWait(input,true));
+        }});
+      }catch(error){if(current()){back();feedback(error.refused?error.message:'Couldn’t check the waiting list. Try again or contact the club.');}}
+    }
+    if(entry)offerRetry();else{syncPillion();label();}
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();if(!active() || entry?.completed || entry?.busy || preparing && !entry)return;
+      if(entry)return deliver(()=>entry.version===2?entry.pass.retryWait():entry.pass.book());
+      const input=details(),problem=guestBookingProblem(input,event);
+      if(input.website || problem && problem!==SIGNUP_WORDS.full){feedback(problem || 'Check your booking details.');return;}
+      const places=bikeCount(input);
+      if(problem===SIGNUP_WORDS.full && places>knownFit || lateFull!==null && places>=lateFull)return review(input);
+      try{
+        entry={ride,version:1,pass:createPass(ride,input),places:bikeCount(input),event};
+      }catch{feedback('Couldn’t start a secure booking. Contact the organisers.');return;}
+      entries.set(key(ride,1),entry);lock();return deliver(()=>entry.pass.book());
     });
   }
 </script>
