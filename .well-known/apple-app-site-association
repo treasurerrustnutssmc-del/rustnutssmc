@@ -1,0 +1,19 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "M873J4CTU6.au.com.rustnutssmc.app"
+        ],
+        "components": [
+          {
+            "/": "/open"
+          },
+          {
+            "/": "/open/*"
+          }
+        ]
+      }
+    ]
+  }
+}
